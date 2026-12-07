@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Lock, User, Phone, Building2, GraduationCap, Key, CheckCircle2,
   AlertTriangle, MessageCircle, X, ShieldCheck, Clock
@@ -13,7 +13,6 @@ interface StudentAuthModalProps {
   onSuccess: (updatedUser: UserProfile) => void;
   onClose?: () => void;
   allowClose?: boolean;
-  onOpenOwnerPortal?: () => void;
 }
 
 const normalizePhoneDigits = (raw: string): string => {
@@ -37,7 +36,6 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
   onSuccess,
   onClose,
   allowClose = false,
-  onOpenOwnerPortal,
 }) => {
   const [authMode, setAuthMode] = useState<'signup' | 'login'>('login');
 
@@ -67,24 +65,7 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
     }).catch(console.error);
   }, []);
 
-  // Stealth 20-click counter on logo for owner portal access
-  const [logoClicks, setLogoClicks] = useState(0);
-  const clickTimerRef = useRef<any>(null);
-
   if (!isOpen) return null;
-
-  const handleStealthLogoClick = () => {
-    if (!onOpenOwnerPortal) return;
-    if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
-    const next = logoClicks + 1;
-    setLogoClicks(next);
-    if (next >= 20) {
-      setLogoClicks(0);
-      onOpenOwnerPortal();
-      return;
-    }
-    clickTimerRef.current = setTimeout(() => setLogoClicks(0), 3000);
-  };
 
   // Package options for pricing
   const PACKAGE_OPTIONS = [
@@ -491,14 +472,12 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
 
           {/* Modal Header */}
           <div className="flex items-center gap-3.5 mb-5 border-b border-[rgba(212,175,55,0.25)] dark:border-amber-500/20 pb-4">
-            <button
-              type="button"
-              onClick={handleStealthLogoClick}
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl p-0.5 bg-gradient-to-tr from-[#0EA5E9] via-amber-400 to-[#0284C7] shadow-md shrink-0 focus:outline-none"
+            <div
+              className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl p-0.5 bg-gradient-to-tr from-[#0EA5E9] via-amber-400 to-[#0284C7] shadow-md shrink-0"
               title="دكتور الميكاترونكس الذكي"
             >
               <img src={OFFICIAL_LOGO_URL} alt="Logo" className="w-full h-full object-cover rounded-xl" />
-            </button>
+            </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6 text-[#0EA5E9] dark:text-amber-400 shrink-0" />

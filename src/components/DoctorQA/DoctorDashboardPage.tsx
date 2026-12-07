@@ -45,18 +45,31 @@ const DEFAULT_TEMPLATES: QuickTemplate[] = [
 
 interface DoctorDashboardPageProps {
   onExit?: () => void;
+  preAuthenticated?: boolean;
 }
 
-export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('dr_smart_doctor_auth') === 'true';
-    } catch {
-      return false;
-    }
-  });
+export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({
+  onExit,
+  preAuthenticated = false,
+}) => {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(preAuthenticated);
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [doctorConfigured, setDoctorConfigured] = useState(true);
+
+  useEffect(() => {
+    if (preAuthenticated) {
+      setIsAuthenticated(true);
+      return;
+    }
+    fetch('/api/doctor/bootstrap-status')
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d?.configured === 'boolean') setDoctorConfigured(d.configured);
+      })
+      .catch(() => {});
+  }, [preAuthenticated]);
 
   const [questions, setQuestions] = useState<DoctorQuestion[]>([]);
   const [loading, setLoading] = useState(false);
@@ -109,17 +122,31 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit
     } catch {}
   };
 
-  const handleDoctorLogin = (e: React.FormEvent) => {
+  const handleDoctorLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    // Doctor passcode: "doctor2025" or owner password
-    if (passcode.trim() === 'doctor2025' || passcode.trim() === 'admin123' || passcode.trim() === '123456') {
+    if (!passcode.trim()) return;
+    setAuthLoading(true);
+    try {
+      const endpoint = doctorConfigured ? '/api/doctor/login' : '/api/doctor/bootstrap';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        if (data?.needsBootstrap) {
+          setDoctorConfigured(false);
+        }
+        throw new Error(data?.error || 'كلمة مرور الدكتور غير صحيحة.');
+      }
       setIsAuthenticated(true);
-      try {
-        localStorage.setItem('dr_smart_doctor_auth', 'true');
-      } catch {}
-    } else {
-      setAuthError('كلمة مرور الدكتور غير صحيحة.');
+      setPasscode('');
+    } catch (err: any) {
+      setAuthError(err?.message || 'كلمة مرور الدكتور غير صحيحة.');
+    } finally {
+      setAuthLoading(false);
     }
   };
 
@@ -261,7 +288,7 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit
           <form onSubmit={handleDoctorLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1.5">
-                كلمة مرور الدكتور (Passcode)
+                {doctorConfigured ? 'كلمة مرور الدكتور (Passcode)' : 'تعيين كلمة مرور الدكتور لأول مرة'}
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
@@ -270,7 +297,7 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
                   required
-                  placeholder="أدخل كلمة مرور الدكتور"
+                  placeholder={doctorConfigured ? 'أدخل كلمة مرور الدكتور' : 'أدخل كلمة مرور قوية (6 أحرف على الأقل)'}
                   className="w-full pr-9 pl-3.5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-[#0F172A] dark:text-white focus:border-[#0EA5E9] focus:outline-none font-mono"
                 />
               </div>
@@ -278,9 +305,14 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] dark:bg-gradient-to-r dark:from-amber-400 dark:to-yellow-500 dark:text-slate-950 text-white font-black text-xs shadow-md transition-all cursor-pointer"
+              disabled={authLoading}
+              className="w-full py-3.5 rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] dark:bg-gradient-to-r dark:from-amber-400 dark:to-yellow-500 dark:text-slate-950 text-white font-black text-xs shadow-md transition-all cursor-pointer disabled:opacity-50"
             >
-              تسجيل الدخول للوحة الدكتور
+              {authLoading
+                ? 'جاري التحقق...'
+                : doctorConfigured
+                ? 'تسجيل الدخول للوحة الدكتور'
+                : 'حفظ كلمة المرور والدخول'}
             </button>
           </form>
 
@@ -328,9 +360,6 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onExit
             type="button"
             onClick={() => {
               setIsAuthenticated(false);
-              try {
-                localStorage.removeItem('dr_smart_doctor_auth');
-              } catch {}
               if (onExit) onExit();
             }}
             className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"

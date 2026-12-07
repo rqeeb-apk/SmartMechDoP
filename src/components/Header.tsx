@@ -1,18 +1,15 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User, Moon, Sun, LogOut, Bell } from 'lucide-react';
 import { UserProfile } from '../types';
 import { OFFICIAL_LOGO_URL } from '../services/storage';
-import { OwnerLoginModal } from './OwnerDashboard/OwnerLoginModal';
 import { fetchDoctorNotifications } from '../services/doctorQaService';
 
 interface HeaderProps {
   currentTab: string;
   setCurrentTab: (tab: string) => void;
   user: UserProfile;
-  toggleRole: () => void;
   isDark: boolean;
   setIsDark: (dark: boolean) => void;
-  onOwnerAuthSuccess?: () => void;
   onOpenAuthModal?: () => void;
   onSignOut?: () => void;
 }
@@ -21,16 +18,10 @@ export const Header: React.FC<HeaderProps> = ({
   currentTab,
   setCurrentTab,
   user,
-  toggleRole,
   isDark,
   setIsDark,
-  onOwnerAuthSuccess,
-  onOpenAuthModal,
   onSignOut,
 }) => {
-  const [logoClicks, setLogoClicks] = useState<number>(0);
-  const [isOwnerModalOpen, setIsOwnerModalOpen] = useState<boolean>(false);
-  const clickTimerRef = useRef<any>(null);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState<number>(0);
 
@@ -60,7 +51,6 @@ export const Header: React.FC<HeaderProps> = ({
   const secondaryTabs = [
     { id: 'ask_doctor', label: '👨‍🏫 اسأل الدكتور', icon: '👨‍🏫' },
     { id: 'student_questions', label: '📨 أسئلتي للدكتور', icon: '📨' },
-    { id: 'doctor_dashboard', label: '👨‍🏫 لوحة الدكتور', icon: '🛡️' },
     { id: 'upload_analyze', label: 'ارفع وذاكر مع الدكتور', icon: '📚' },
     { id: 'lab_3d', label: 'Circuit Wizard والمختبر 3D', icon: '🛠️' },
     { id: 'library', label: 'المكتبة الهندسية (1-5)', icon: '📖' },
@@ -73,36 +63,8 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'videos', label: 'مكتبة الفيديوهات', icon: '🎬' },
   ];
 
-  // 20-click tap counter handler with 3s reset timer (silent owner access)
   const handleLogoClick = () => {
-    if (clickTimerRef.current) {
-      clearTimeout(clickTimerRef.current);
-    }
-
-    const nextCount = logoClicks + 1;
-    setLogoClicks(nextCount);
-
-    if (nextCount >= 20) {
-      setLogoClicks(0);
-      setIsOwnerModalOpen(true);
-      return;
-    }
-
-    clickTimerRef.current = setTimeout(() => {
-      setLogoClicks(0);
-    }, 3000);
-
-    if (nextCount === 1) {
-      setCurrentTab('home');
-    }
-  };
-
-  const handleOwnerSuccess = () => {
-    if (onOwnerAuthSuccess) {
-      onOwnerAuthSuccess();
-    } else {
-      toggleRole();
-    }
+    setCurrentTab('home');
   };
 
   return (
@@ -198,15 +160,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </>
               )}
             </button>
-
-            {user.role === 'owner' && (
-              <button
-                onClick={toggleRole}
-                className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-bold border bg-[#E0F2FE] text-[#0284C7] border-[#0EA5E9]/40 dark:bg-amber-500/20 dark:text-amber-400 dark:border-amber-500/50 shrink-0"
-              >
-                المالك
-              </button>
-            )}
           </div>
         </div>
 
@@ -270,12 +223,6 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       </header>
-
-      <OwnerLoginModal
-        isOpen={isOwnerModalOpen}
-        onClose={() => setIsOwnerModalOpen(false)}
-        onSuccess={handleOwnerSuccess}
-      />
     </>
   );
 };

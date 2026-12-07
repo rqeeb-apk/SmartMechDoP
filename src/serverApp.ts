@@ -4,6 +4,7 @@ import { streamText } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import dotenv from 'dotenv';
 import zlib from 'zlib';
+import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { SEEDED_ACTIVATION_CODES } from './data/activationCodesSeed.ts';
 
@@ -2571,11 +2572,60 @@ const securityAuditLogs: SecurityLogEntry[] = [
 ];
 
 const activeOwnerSessions = new Set<string>();
+const activeDoctorSessions = new Set<string>();
 const failedLoginAttempts = new Map<string, { count: number; lockedUntil: number | null }>();
 
-const OWNER_EMAIL = process.env.OWNER_EMAIL || 'admin@dr-smart.edu';
-const OWNER_PASSWORD = process.env.OWNER_PASSWORD || 'Admin#Smart2026!';
-const OWNER_PIN = process.env.OWNER_PIN || '9876';
+const getEnvOwnerConfig = () => ({
+  email: (process.env.OWNER_EMAIL || '').trim(),
+  password: (process.env.OWNER_PASSWORD || '').trim(),
+  pin: (process.env.OWNER_PIN || '').trim(),
+});
+
+const getEnvDoctorPasscode = () => (process.env.DOCTOR_PASSCODE || '').trim();
+
+interface ClaimedOwnerCredentials {
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  pinHash: string;
+  pinSalt: string;
+}
+
+interface ClaimedDoctorCredentials {
+  passcodeHash: string;
+  passcodeSalt: string;
+}
+
+let claimedOwnerCredentials: ClaimedOwnerCredentials | null = null;
+let claimedDoctorCredentials: ClaimedDoctorCredentials | null = null;
+
+function hashSecretScrypt(secret: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return { hash, salt };
+}
+
+function timingSafeMatch(input: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function verifyScryptHash(input: string, expectedHash: string, salt: string): boolean {
+  const derived = crypto.scryptSync(input, salt, 64);
+  const storedBuf = Buffer.from(expectedHash, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+function isOwnerAuthConfigured(): boolean {
+  const envCfg = getEnvOwnerConfig();
+  return Boolean(envCfg.email && envCfg.password && envCfg.pin) || claimedOwnerCredentials !== null;
+}
+
+function isDoctorAuthConfigured(): boolean {
+  return Boolean(getEnvDoctorPasscode()) || claimedDoctorCredentials !== null;
+}
 
 function addAuditLog(log: Omit<SecurityLogEntry, 'id' | 'timestamp'>) {
   const newLog: SecurityLogEntry = {
@@ -2878,8 +2928,79 @@ subscriptionsRouter.post('/redeem', async (req: Request, res: Response) => {
 app.use('/api/subscriptions', subscriptionsRouter);
 app.use('/subscriptions', subscriptionsRouter);
 
+// Middleware enforcing valid Bearer token for Owner routes
+function requireOwnerAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || !activeOwnerSessions.has(token)) {
+    return res.status(401).json({ success: false, error: 'غير مصرح. يرجى تسجيل الدخول إلى لوحة المالك أولاً.' });
+  }
+  return next();
+}
+
 // Router for Owner Console
 const ownerRouter = express.Router();
+
+ownerRouter.get('/bootstrap-status', (_req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    configured: isOwnerAuthConfigured(),
+    doctorConfigured: isDoctorAuthConfigured(),
+  });
+});
+
+ownerRouter.post('/bootstrap', (req: Request, res: Response) => {
+  const envCfg = getEnvOwnerConfig();
+  if (Boolean(envCfg.email && envCfg.password && envCfg.pin) || claimedOwnerCredentials !== null) {
+    return res.status(409).json({
+      success: false,
+      error: 'تم إعداد حساب المالك مسبقاً. يرجى تسجيل الدخول بالبيانات المعتمدة.',
+    });
+  }
+
+  const email = String(req.body?.email || '').trim();
+  const password = String(req.body?.password || '').trim();
+  const pin = String(req.body?.pin || '').trim();
+
+  if (!email.includes('@') || password.length < 6 || pin.length < 4) {
+    return res.status(400).json({
+      success: false,
+      error: 'يرجى إدخال بريد إلكتروني صحيح، كلمة مرور (6 أحرف على الأقل)، ورمز PIN (4 أرقام على الأقل).',
+    });
+  }
+
+  const pwdHashed = hashSecretScrypt(password);
+  const pinHashed = hashSecretScrypt(pin);
+  claimedOwnerCredentials = {
+    email: email.toLowerCase(),
+    passwordHash: pwdHashed.hash,
+    passwordSalt: pwdHashed.salt,
+    pinHash: pinHashed.hash,
+    pinSalt: pinHashed.salt,
+  };
+
+  const token = crypto.randomBytes(32).toString('hex');
+  activeOwnerSessions.add(token);
+
+  addAuditLog({
+    event: 'تهيئة حساب المالك الأولي',
+    category: 'security',
+    ip: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1'),
+    details: 'تم إعداد وتشفير بيانات اعتماد مالك المنصة عبر الخادم.',
+    severity: 'info',
+  });
+
+  return res.json({
+    success: true,
+    token,
+    message: 'تم إعداد حساب المالك وتسجيل الدخول بنجاح.',
+    ownerInfo: {
+      name: 'مالك المنصة الرئيسي',
+      email: claimedOwnerCredentials.email,
+      role: 'owner',
+    },
+  });
+});
 
 ownerRouter.post('/login', (req: Request, res: Response) => {
   const ip = req.ip || req.headers['x-forwarded-for'] || '127.0.0.1';
@@ -2897,11 +3018,41 @@ ownerRouter.post('/login', (req: Request, res: Response) => {
     });
   }
 
-  const { email, password, pin } = req.body;
+  if (!isOwnerAuthConfigured()) {
+    return res.status(403).json({
+      success: false,
+      needsBootstrap: true,
+      error: 'لم يتم إعداد بيانات اعتماد المالك بعد. يرجى إكمال خطوة الإعداد الأولي.',
+    });
+  }
 
-  const isEmailValid = (email || '').trim().toLowerCase() === OWNER_EMAIL.toLowerCase();
-  const isPasswordValid = (password || '').trim() === OWNER_PASSWORD;
-  const isPinValid = (pin || '').trim() === OWNER_PIN;
+  const emailInput = String(req.body?.email || '').trim().toLowerCase();
+  const passwordInput = String(req.body?.password || '').trim();
+  const pinInput = String(req.body?.pin || '').trim();
+
+  const envCfg = getEnvOwnerConfig();
+  const useEnv = Boolean(envCfg.email && envCfg.password && envCfg.pin);
+
+  let isEmailValid = false;
+  let isPasswordValid = false;
+  let isPinValid = false;
+  let resolvedEmail = '';
+
+  if (useEnv) {
+    isEmailValid = timingSafeMatch(emailInput, envCfg.email.toLowerCase());
+    isPasswordValid = timingSafeMatch(passwordInput, envCfg.password);
+    isPinValid = timingSafeMatch(pinInput, envCfg.pin);
+    resolvedEmail = envCfg.email;
+  } else if (claimedOwnerCredentials) {
+    isEmailValid = timingSafeMatch(emailInput, claimedOwnerCredentials.email);
+    isPasswordValid = verifyScryptHash(
+      passwordInput,
+      claimedOwnerCredentials.passwordHash,
+      claimedOwnerCredentials.passwordSalt
+    );
+    isPinValid = verifyScryptHash(pinInput, claimedOwnerCredentials.pinHash, claimedOwnerCredentials.pinSalt);
+    resolvedEmail = claimedOwnerCredentials.email;
+  }
 
   if (!isEmailValid || !isPasswordValid || !isPinValid) {
     attempt.count += 1;
@@ -2935,7 +3086,7 @@ ownerRouter.post('/login', (req: Request, res: Response) => {
   }
 
   failedLoginAttempts.delete(ipKey);
-  const token = `SMART_OWNER_TOKEN_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  const token = crypto.randomBytes(32).toString('hex');
   activeOwnerSessions.add(token);
 
   return res.json({
@@ -2944,7 +3095,7 @@ ownerRouter.post('/login', (req: Request, res: Response) => {
     message: 'تم التحقق من هوية مالك المنصة بنجاح.',
     ownerInfo: {
       name: 'مالك المنصة الرئيسي',
-      email: OWNER_EMAIL,
+      email: resolvedEmail,
       role: 'owner',
     },
   });
@@ -2952,7 +3103,7 @@ ownerRouter.post('/login', (req: Request, res: Response) => {
 
 ownerRouter.get('/verify-session', (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.split(' ')[1];
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
   if (!token || !activeOwnerSessions.has(token)) {
     return res.status(401).json({ success: false, error: 'جلسة المالك غير صالحة أو منتهية.' });
@@ -2963,14 +3114,14 @@ ownerRouter.get('/verify-session', (req: Request, res: Response) => {
 
 ownerRouter.post('/logout', (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.split(' ')[1];
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (token) {
     activeOwnerSessions.delete(token);
   }
   return res.json({ success: true, message: 'تم تسجيل الخروج بنجاح.' });
 });
 
-ownerRouter.get('/codes', (req: Request, res: Response) => {
+ownerRouter.get('/codes', requireOwnerAuth, (req: Request, res: Response) => {
   const { status, search } = req.query;
 
   let filtered = [...activationCodesStore];
@@ -3008,7 +3159,7 @@ ownerRouter.get('/codes', (req: Request, res: Response) => {
   });
 });
 
-ownerRouter.post('/codes/revoke', (req: Request, res: Response) => {
+ownerRouter.post('/codes/revoke', requireOwnerAuth, (req: Request, res: Response) => {
   const { code } = req.body;
   const idx = activationCodesStore.findIndex((c) => c.code === code);
   if (idx === -1) return res.status(404).json({ success: false, error: 'الكود غير موجود' });
@@ -3017,7 +3168,7 @@ ownerRouter.post('/codes/revoke', (req: Request, res: Response) => {
   return res.json({ success: true, message: `تم إلغاء الكود ${code} بنجاح.` });
 });
 
-ownerRouter.post('/codes/reset', (req: Request, res: Response) => {
+ownerRouter.post('/codes/reset', requireOwnerAuth, (req: Request, res: Response) => {
   const { code } = req.body;
   const idx = activationCodesStore.findIndex((c) => c.code === code);
   if (idx === -1) return res.status(404).json({ success: false, error: 'الكود غير موجود' });
@@ -3032,7 +3183,7 @@ ownerRouter.post('/codes/reset', (req: Request, res: Response) => {
   return res.json({ success: true, message: `تمت إعادة ضبط الكود ${code} إلى وضع غير مستخدم.` });
 });
 
-ownerRouter.post('/codes/import', (req: Request, res: Response) => {
+ownerRouter.post('/codes/import', requireOwnerAuth, (req: Request, res: Response) => {
   const { rawCodes } = req.body;
   if (!Array.isArray(rawCodes)) {
     return res.status(400).json({ success: false, error: 'قائمة الأكواد يجب أن تكون مصفوفة' });
@@ -3045,7 +3196,7 @@ ownerRouter.post('/codes/import', (req: Request, res: Response) => {
       activationCodesStore.push({
         code: clean,
         status: 'unused',
-        priceYER: 4000,
+        priceYER: 10000,
         durationDays: 365,
         createdAt: new Date().toISOString(),
       });
@@ -3061,10 +3212,72 @@ ownerRouter.post('/codes/import', (req: Request, res: Response) => {
   });
 });
 
-ownerRouter.get('/logs', (_req: Request, res: Response) => {
+ownerRouter.get('/logs', requireOwnerAuth, (_req: Request, res: Response) => {
   return res.json({ success: true, logs: securityAuditLogs });
 });
 
+// Doctor Console Server-Side Authentication
+const doctorAuthRouter = express.Router();
+
+doctorAuthRouter.get('/bootstrap-status', (_req: Request, res: Response) => {
+  return res.json({ success: true, configured: isDoctorAuthConfigured() });
+});
+
+doctorAuthRouter.post('/bootstrap', (req: Request, res: Response) => {
+  if (isDoctorAuthConfigured()) {
+    return res.status(409).json({ success: false, error: 'تم إعداد رمز دخول الدكتور مسبقاً.' });
+  }
+  const passcode = String(req.body?.passcode || '').trim();
+  if (passcode.length < 6) {
+    return res.status(400).json({ success: false, error: 'يجب أن لا تقل كلمة مرور الدكتور عن 6 أحرف.' });
+  }
+  const hashed = hashSecretScrypt(passcode);
+  claimedDoctorCredentials = { passcodeHash: hashed.hash, passcodeSalt: hashed.salt };
+  const token = crypto.randomBytes(32).toString('hex');
+  activeDoctorSessions.add(token);
+  return res.json({ success: true, token });
+});
+
+doctorAuthRouter.post('/login', (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  const ownerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (ownerToken && activeOwnerSessions.has(ownerToken)) {
+    const docToken = crypto.randomBytes(32).toString('hex');
+    activeDoctorSessions.add(docToken);
+    return res.json({ success: true, token: docToken });
+  }
+
+  if (!isDoctorAuthConfigured()) {
+    return res.status(403).json({
+      success: false,
+      needsBootstrap: true,
+      error: 'لم يتم تعيين كلمة مرور الدكتور بعد.',
+    });
+  }
+
+  const passcode = String(req.body?.passcode || '').trim();
+  const envPass = getEnvDoctorPasscode();
+  let isValid = false;
+  if (envPass) {
+    isValid = timingSafeMatch(passcode, envPass);
+  } else if (claimedDoctorCredentials) {
+    isValid = verifyScryptHash(
+      passcode,
+      claimedDoctorCredentials.passcodeHash,
+      claimedDoctorCredentials.passcodeSalt
+    );
+  }
+
+  if (!isValid) {
+    return res.status(401).json({ success: false, error: 'كلمة مرور الدكتور غير صحيحة.' });
+  }
+
+  const docToken = crypto.randomBytes(32).toString('hex');
+  activeDoctorSessions.add(docToken);
+  return res.json({ success: true, token: docToken });
+});
+
+app.use('/api/doctor', doctorAuthRouter);
 app.use('/api/owner', ownerRouter);
 app.use('/owner', ownerRouter);
 

@@ -3,7 +3,7 @@ import {
   ShieldAlert, Users, BookOpen, Layers, Cpu, Key, Database, Download, Upload,
   Activity, CheckCircle, Trash2, Plus, Copy, Search, RefreshCw, Printer, AlertTriangle,
   CreditCard, DollarSign, Settings, Sliders, Lock, Zap, Eye, BarChart3, Bot, Check, FileText,
-  TrendingUp, PieChart as PieChartIcon, MessageSquare
+  TrendingUp, PieChart as PieChartIcon, MessageSquare, Share2
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -23,14 +23,20 @@ import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { SecurityLog, SupabaseActivationCode } from '../../types';
 import { fetchAnnouncements, saveAnnouncement, deleteAnnouncement, Announcement } from '../../services/announcementsService';
 import { fetchFeedbacks, updateFeedbackStatus, PlatformFeedback } from '../../services/feedbackService';
+import { ServicesPromoStudioTab } from './ServicesPromoStudioTab';
 
-export const OwnerDashboardPage: React.FC = () => {
+interface OwnerDashboardPageProps {
+  ownerToken?: string | null;
+  onLogout?: () => void;
+}
+
+export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({ ownerToken, onLogout }) => {
   const doctors = getStoredDoctors();
   const books = getStoredBooks();
   const projects = getStoredProjects();
 
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'students' | 'pricing' | 'codes' | 'doctors' | 'content' | 'labs3d' | 'ai_quota' | 'avatar' | 'logs' | 'system' | 'finance' | 'announcements' | 'feedback'
+    'overview' | 'students' | 'pricing' | 'codes' | 'doctors' | 'content' | 'labs3d' | 'ai_quota' | 'avatar' | 'logs' | 'system' | 'finance' | 'announcements' | 'feedback' | 'services_promo'
   >('overview');
 
   // Feedback state
@@ -193,7 +199,11 @@ export const OwnerDashboardPage: React.FC = () => {
   const fetchLogs = async () => {
     setLoadingLogs(true);
     try {
-      const res = await fetch('/api/owner/logs');
+      const headers: Record<string, string> = {};
+      if (ownerToken) {
+        headers.Authorization = `Bearer ${ownerToken}`;
+      }
+      const res = await fetch('/api/owner/logs', { headers });
       const data = await res.json();
       if (data.success) {
         setLogs(data.logs);
@@ -449,6 +459,7 @@ export const OwnerDashboardPage: React.FC = () => {
     { id: 'finance', label: '12. التقارير المالية', icon: CreditCard },
     { id: 'announcements', label: '13. 📢 إدارة التنويهات', icon: FileText },
     { id: 'feedback', label: '14. 💡 الاقتراحات والمشاكل', icon: MessageSquare },
+    { id: 'services_promo', label: '15. شرح الخدمات وبوسترات النشر', icon: Share2 },
   ];
 
   return (
@@ -482,13 +493,24 @@ export const OwnerDashboardPage: React.FC = () => {
             <span>خادم الجلسات: مصادق</span>
           </div>
           <button
-            onClick={() => {
-              localStorage.removeItem('owner_token');
-              window.location.reload();
+            onClick={async () => {
+              if (ownerToken) {
+                try {
+                  await fetch('/api/owner/logout', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${ownerToken}` },
+                  });
+                } catch {}
+              }
+              if (onLogout) {
+                onLogout();
+              } else {
+                window.location.reload();
+              }
             }}
             className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-300 text-rose-700 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 dark:border-rose-500/40 dark:text-rose-300 text-xs font-bold transition-colors"
           >
-            تسجيل الخروج والعودة للمنصة
+            تسجيل الخروج
           </button>
         </div>
       </div>
@@ -781,8 +803,8 @@ export const OwnerDashboardPage: React.FC = () => {
                   <span className="text-rose-600 dark:text-rose-400 font-bold">15 دقيقة (900 ثانية)</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[#475569] dark:text-slate-400">طريقة تفعيل لوحة المالك:</span>
-                  <span className="text-amber-600 dark:text-amber-300 font-bold">20 نقرة متتالية على الشعار</span>
+                  <span className="text-[#475569] dark:text-slate-400">نطاق بوابة الإدارة:</span>
+                  <span className="text-amber-600 dark:text-amber-300 font-bold">نطاق مستقل معزول عن موقع الطلاب</span>
                 </div>
               </div>
             </div>
@@ -1665,6 +1687,9 @@ export const OwnerDashboardPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* SECTION 15: PLATFORM SERVICES EXPLANATION & SOCIAL POSTER STUDIO */}
+      {activeTab === 'services_promo' && <ServicesPromoStudioTab />}
     </div>
   );
 };

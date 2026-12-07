@@ -17,24 +17,20 @@ import { CommunityPage } from './components/Community/CommunityPage';
 import { StudentProfilePage } from './components/StudentProfile/StudentProfilePage';
 import { StudentAuthModal } from './components/StudentProfile/StudentAuthModal';
 import { TrialExpiredLockModal } from './components/StudentProfile/TrialExpiredLockModal';
-import { OwnerDashboardPage } from './components/OwnerDashboard/OwnerDashboardPage';
-import { OwnerLoginModal } from './components/OwnerDashboard/OwnerLoginModal';
+import { AdminPortalApp } from './components/OwnerDashboard/AdminPortalApp';
 import { LectureHallPage } from './components/LectureHall/LectureHallPage';
 import { UploadAnalyzePage } from './components/UploadAnalyze/UploadAnalyzePage';
 import { AskDoctorPage } from './components/DoctorQA/AskDoctorPage';
 import { StudentQuestionsPage } from './components/DoctorQA/StudentQuestionsPage';
-import { DoctorDashboardPage } from './components/DoctorQA/DoctorDashboardPage';
 import { FloatingAnnouncementsWidget } from './components/Announcements/FloatingAnnouncementsWidget';
 import { FloatingFeedbackWidget } from './components/Feedback/FloatingFeedbackWidget';
 import { getStoredUser, updateUserProfile, resetStoredUser, checkUserAccessStatus } from './services/storage';
+import { isAdminPortalHost } from './services/domainRouting';
 import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { UserProfile, LabType, EngineeringBook } from './types';
 import { Cpu, ArrowRight, Home, GraduationCap, Bot, FileCheck2, Zap, Loader2, Clock } from 'lucide-react';
 
 export default function App() {
-  const [currentTab, setCurrentTab] = useState<string>('home');
-  const [user, setUser] = useState<UserProfile>(getStoredUser());
-  const [selectedLabType, setSelectedLabType] = useState<LabType>('circuits');
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('dr_smart_theme') === 'dark';
@@ -42,11 +38,6 @@ export default function App() {
       return false;
     }
   });
-  const [isSecretOwnerModalOpen, setIsSecretOwnerModalOpen] = useState<boolean>(false);
-  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState<boolean>(false);
-  const [authChecking, setAuthChecking] = useState<boolean>(true);
-  const [hasSession, setHasSession] = useState<boolean>(false);
-  const [, setTick] = useState<number>(0);
 
   useEffect(() => {
     if (isDark) {
@@ -65,26 +56,48 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Stealth hash listener for platform owner (#admin or #owner-portal)
+  if (isAdminPortalHost()) {
+    return <AdminPortalApp isDark={isDark} setIsDark={setIsDark} />;
+  }
+
+  return <StudentPlatformApp isDark={isDark} setIsDark={setIsDark} />;
+}
+
+interface StudentPlatformAppProps {
+  isDark: boolean;
+  setIsDark: (dark: boolean) => void;
+}
+
+function StudentPlatformApp({ isDark, setIsDark }: StudentPlatformAppProps) {
+  const [currentTab, setCurrentTab] = useState<string>('home');
+  const [user, setUser] = useState<UserProfile>(() => {
+    const stored = getStoredUser();
+    if (stored.role === 'owner') {
+      return resetStoredUser();
+    }
+    return stored;
+  });
+  const [selectedLabType, setSelectedLabType] = useState<LabType>('circuits');
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState<boolean>(false);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [hasSession, setHasSession] = useState<boolean>(false);
+  const [, setTick] = useState<number>(0);
+
+  // Clear any legacy client-side admin tokens if present on the student domain
   useEffect(() => {
-    const handleHash = () => {
-      const hash = window.location.hash.toLowerCase();
-      if (hash === '#admin' || hash === '#owner' || hash === '#owner-portal') {
-        setIsSecretOwnerModalOpen(true);
-      }
-    };
-    handleHash();
-    window.addEventListener('hashchange', handleHash);
-    return () => window.removeEventListener('hashchange', handleHash);
+    try {
+      localStorage.removeItem('owner_token');
+      localStorage.removeItem('dr_smart_doctor_auth');
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   // Auth Gate: Verify Supabase session + profiles (is_subscribed & trial_ends_at)
   const verifySupabaseSessionAndProfile = useCallback(async () => {
     const currentLocal = getStoredUser();
     if (currentLocal.role === 'owner') {
-      setHasSession(true);
-      setAuthChecking(false);
-      return;
+      resetStoredUser();
     }
 
     if (!supabase || !isSupabaseConfigured) {
@@ -169,12 +182,9 @@ export default function App() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {
-        const stored = getStoredUser();
-        if (stored.role !== 'owner') {
-          const guest = resetStoredUser();
-          setUser(guest);
-          setHasSession(false);
-        }
+        const guest = resetStoredUser();
+        setUser(guest);
+        setHasSession(false);
       }
     });
 
@@ -185,32 +195,19 @@ export default function App() {
 
   // Live timer tick for active 24h free trial countdown (updates hours & minutes + auto-locks on expiry)
   useEffect(() => {
-    if (!hasSession || user.role === 'owner' || user.isSubscribed) return;
+    if (!hasSession || user.isSubscribed) return;
 
     const timer = setInterval(() => {
       setTick((t) => t + 1);
     }, 15000);
 
     return () => clearInterval(timer);
-  }, [hasSession, user.role, user.isSubscribed]);
+  }, [hasSession, user.isSubscribed]);
 
   const accessInfo = checkUserAccessStatus(user);
 
   const handleNavTabChange = (targetTab: string) => {
     setCurrentTab(targetTab);
-  };
-
-  const toggleRole = () => {
-    const newRole = user.role === 'owner' ? 'student' : 'owner';
-    const updated = updateUserProfile({ role: newRole });
-    setUser(updated);
-    if (newRole === 'owner') {
-      setHasSession(true);
-      setCurrentTab('owner');
-    } else {
-      setCurrentTab('home');
-      verifySupabaseSessionAndProfile();
-    }
   };
 
   const handleSelectLab = (labId: string) => {
@@ -254,41 +251,20 @@ export default function App() {
   }
 
   // Unauthenticated Guest -> Show ONLY Login / Sign Up screen
-  if (!hasSession && user.role !== 'owner') {
+  if (!hasSession) {
     return (
       <div className="min-h-screen bg-white dark:bg-[#0A192F] text-[#0F172A] dark:text-slate-100 font-sans">
         <StudentAuthModal
           isOpen={true}
           allowClose={false}
           onSuccess={handleAuthSuccess}
-          onOpenOwnerPortal={() => setIsSecretOwnerModalOpen(true)}
-        />
-
-        <OwnerLoginModal
-          isOpen={isSecretOwnerModalOpen}
-          onClose={() => {
-            setIsSecretOwnerModalOpen(false);
-            if (window.location.hash) {
-              window.history.replaceState(null, '', window.location.pathname);
-            }
-          }}
-          onSuccess={() => {
-            const updated = updateUserProfile({ role: 'owner' });
-            setUser(updated);
-            setHasSession(true);
-            setCurrentTab('owner');
-            setIsSecretOwnerModalOpen(false);
-            if (window.location.hash) {
-              window.history.replaceState(null, '', window.location.pathname);
-            }
-          }}
         />
       </div>
     );
   }
 
   // Case 3 (Expired Trial): is_subscribed == false AND trial_ends_at expired -> Block ALL content & show lock modal
-  if (user.role !== 'owner' && !accessInfo.isAccessAllowed) {
+  if (!accessInfo.isAccessAllowed) {
     return (
       <div className="min-h-screen bg-white dark:bg-[#0A192F] text-[#0F172A] dark:text-slate-100 font-sans">
         <TrialExpiredLockModal
@@ -298,26 +274,6 @@ export default function App() {
           onSuccess={handleAuthSuccess}
           onSignOut={handleSignOut}
         />
-
-        <OwnerLoginModal
-          isOpen={isSecretOwnerModalOpen}
-          onClose={() => {
-            setIsSecretOwnerModalOpen(false);
-            if (window.location.hash) {
-              window.history.replaceState(null, '', window.location.pathname);
-            }
-          }}
-          onSuccess={() => {
-            const updated = updateUserProfile({ role: 'owner' });
-            setUser(updated);
-            setHasSession(true);
-            setCurrentTab('owner');
-            setIsSecretOwnerModalOpen(false);
-            if (window.location.hash) {
-              window.history.replaceState(null, '', window.location.pathname);
-            }
-          }}
-        />
       </div>
     );
   }
@@ -326,7 +282,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-white dark:bg-[#0A192F] text-[#0F172A] dark:text-slate-100 flex flex-col font-sans selection:bg-[#0EA5E9] selection:text-white dark:selection:bg-cyan-500 dark:selection:text-black w-full max-w-full overflow-x-hidden relative transition-colors duration-200">
       {/* Case 2: Yellow Free Trial Countdown Banner at Top */}
-      {user.role !== 'owner' && accessInfo.statusType === 'trial' && (
+      {accessInfo.statusType === 'trial' && (
         <div className="w-full bg-amber-300 dark:bg-amber-400 border-b border-amber-500/60 text-slate-950 px-3 sm:px-4 py-2 text-center text-xs sm:text-sm font-extrabold flex flex-wrap items-center justify-center gap-2 sm:gap-3 shadow-sm z-50">
           <div className="flex items-center gap-1.5">
             <Clock className="w-4 h-4 text-slate-900 shrink-0" />
@@ -349,16 +305,9 @@ export default function App() {
         currentTab={currentTab}
         setCurrentTab={handleNavTabChange}
         user={user}
-        toggleRole={toggleRole}
         isDark={isDark}
         setIsDark={setIsDark}
         onSignOut={handleSignOut}
-        onOwnerAuthSuccess={() => {
-          const updated = updateUserProfile({ role: 'owner' });
-          setUser(updated);
-          setHasSession(true);
-          setCurrentTab('owner');
-        }}
       />
 
       {/* Main Content Area */}
@@ -392,9 +341,7 @@ export default function App() {
                 {currentTab === 'upload_analyze' && '📚 ارفع محاضرتك وذاكر مع الدكتور (Upload & Analyze)'}
                 {currentTab === 'ask_doctor' && '👨‍🏫 اسأل الدكتور'}
                 {currentTab === 'student_questions' && '📨 أسئلتي للدكتور'}
-                {currentTab === 'doctor_dashboard' && '👨‍🏫 لوحة الدكتور'}
                 {currentTab === 'profile' && 'الملف الشخصي للطالب'}
-                {currentTab === 'owner' && 'لوحة الإدارة المركزية'}
               </span>
             </div>
           </div>
@@ -409,8 +356,6 @@ export default function App() {
         {currentTab === 'ask_doctor' && <AskDoctorPage user={user} setCurrentTab={setCurrentTab} />}
 
         {currentTab === 'student_questions' && <StudentQuestionsPage user={user} setCurrentTab={setCurrentTab} />}
-
-        {currentTab === 'doctor_dashboard' && <DoctorDashboardPage onExit={() => setCurrentTab('home')} />}
 
         {currentTab === 'lecture_hall' && <LectureHallPage />}
 
@@ -449,8 +394,6 @@ export default function App() {
         {currentTab === 'community' && <CommunityPage />}
 
         {currentTab === 'profile' && <StudentProfilePage user={user} setUser={setUser} />}
-
-        {currentTab === 'owner' && <OwnerDashboardPage />}
       </main>
 
       {/* Mobile Bottom Navigation Bar — Home + 4 Flagship Services */}
@@ -513,26 +456,6 @@ export default function App() {
         onClose={() => setIsUpgradeModalOpen(false)}
         user={user}
         onSuccess={handleAuthSuccess}
-      />
-
-      <OwnerLoginModal
-        isOpen={isSecretOwnerModalOpen}
-        onClose={() => {
-          setIsSecretOwnerModalOpen(false);
-          if (window.location.hash) {
-            window.history.replaceState(null, '', window.location.pathname);
-          }
-        }}
-        onSuccess={() => {
-          const updated = updateUserProfile({ role: 'owner' });
-          setUser(updated);
-          setHasSession(true);
-          setCurrentTab('owner');
-          setIsSecretOwnerModalOpen(false);
-          if (window.location.hash) {
-            window.history.replaceState(null, '', window.location.pathname);
-          }
-        }}
       />
 
       {/* Floating Announcements Widget */}
