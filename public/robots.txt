@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /admin3253
 
 Sitemap: https://dr-mechasmart.online/sitemap.xml

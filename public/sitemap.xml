@@ -1,56 +1,109 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+>
   <url>
     <loc>https://dr-mechasmart.online/</loc>
-    <lastmod>2026-11-09</lastmod>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/promo/promo_platform_showcase_1796668908357.jpg</image:loc>
+      <image:title>دكتور الميكاترونكس الذكي - أفضل موقع تعليمي لمهندسي الميكاترونكس</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/theme/hero_robot.png</image:loc>
+      <image:title>منصة تعليم الميكاترونكس ومختبرات المحاكاة 3D</image:title>
+    </image:image>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#lab</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/lecture-hall</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/theme/card_lecture_hall.png</image:loc>
+      <image:title>قاعة المحاضرات وشرح دروس الميكاترونكس</image:title>
+    </image:image>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#explain-lesson</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/smart-labs</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/theme/card_lab_3d.png</image:loc>
+      <image:title>مختبرات الميكاترونكس الذكية 3D و Circuit Wizard</image:title>
+    </image:image>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#summarize</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/doctor-hall</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/theme/card_doctor_hall.png</image:loc>
+      <image:title>قاعة الدكتور الذكي لطلاب الميكاترونكس</image:title>
+    </image:image>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#doctor</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/ask-doctor</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/promo/promo_ask_doctor_1796668907149.jpg</image:loc>
+      <image:title>خدمة اسأل الدكتور لمهندسي الميكاترونكس</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://dr-mechasmart.online/solve-questions</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#library</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/upload-analyze</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/promo/promo_upload_analyze_1796668907466.jpg</image:loc>
+      <image:title>ارفع محاضرتك PDF وذاكر مع الدكتور</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://dr-mechasmart.online/library</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <image:image>
+      <image:loc>https://dr-mechasmart.online/assets/theme/card_library.png</image:loc>
+      <image:title>المكتبة الهندسية الشاملة للميكاترونكس السنة 1 إلى 5</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://dr-mechasmart.online/calculators</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#calculators</loc>
-    <lastmod>2026-11-09</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://dr-mechasmart.online/#community</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/projects</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://dr-mechasmart.online/#quizzes</loc>
-    <lastmod>2026-11-09</lastmod>
+    <loc>https://dr-mechasmart.online/quizzes</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://dr-mechasmart.online/community</loc>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>

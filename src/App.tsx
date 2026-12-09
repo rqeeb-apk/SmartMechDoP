@@ -26,6 +26,7 @@ import { FloatingAnnouncementsWidget } from './components/Announcements/Floating
 import { FloatingFeedbackWidget } from './components/Feedback/FloatingFeedbackWidget';
 import { getStoredUser, updateUserProfile, resetStoredUser, checkUserAccessStatus } from './services/storage';
 import { isAdminPortalHost } from './services/domainRouting';
+import { getInitialTabFromPath, applyTabSeoMetadata, syncBrowserPathWithTab } from './services/seoManager';
 import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { UserProfile, LabType, EngineeringBook } from './types';
 import { Cpu, ArrowRight, Home, GraduationCap, Bot, FileCheck2, Zap, Loader2, Clock } from 'lucide-react';
@@ -69,7 +70,7 @@ interface StudentPlatformAppProps {
 }
 
 function StudentPlatformApp({ isDark, setIsDark }: StudentPlatformAppProps) {
-  const [currentTab, setCurrentTab] = useState<string>('home');
+  const [currentTab, setCurrentTab] = useState<string>(() => getInitialTabFromPath());
   const [user, setUser] = useState<UserProfile>(() => {
     const stored = getStoredUser();
     if (stored.role === 'owner') {
@@ -92,6 +93,14 @@ function StudentPlatformApp({ isDark, setIsDark }: StudentPlatformAppProps) {
       // ignore storage errors
     }
   }, []);
+
+  // Update document title, canonical URL, OpenGraph, and meta tags for SEO
+  useEffect(() => {
+    applyTabSeoMetadata(currentTab);
+    if (hasSession) {
+      syncBrowserPathWithTab(currentTab);
+    }
+  }, [currentTab, hasSession]);
 
   // Auth Gate: Verify Supabase session + profiles (is_subscribed & trial_ends_at)
   const verifySupabaseSessionAndProfile = useCallback(async () => {

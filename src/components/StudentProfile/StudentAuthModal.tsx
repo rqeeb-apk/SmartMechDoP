@@ -775,6 +775,41 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
               )}
             </div>
           </div>
+
+          {/* Semantic SEO Overview & FAQ Section for Search Engines & New Students */}
+          <section
+            aria-label="نبذة عن منصة دكتور الميكاترونكس الذكي"
+            className="mt-5 pt-4 border-t border-[rgba(212,175,55,0.2)] dark:border-slate-800 space-y-3 text-right"
+          >
+            <div className="space-y-1">
+              <h2 className="text-xs font-black text-[#0F172A] dark:text-white">
+                لماذا تُعد منصة دكتور الميكاترونكس الذكي أفضل موقع تعليمي لمهندسي الميكاترونكس؟
+              </h2>
+              <p className="text-[11px] text-[#475569] dark:text-slate-300 leading-relaxed">
+                منصة تعليمية متخصصة وموقع ميكاترونكس شامل لطلاب ومهندسي الميكاترونكس من السنة الأولى إلى الخامسة: شرح المحاضرات على سبورة ذكية، حل أوراق الأسئلة، مختبرات محاكاة 3D وCircuit Wizard، ومكتبة كتب وحاسبات هندسية متكاملة.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
+                <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
+                  ما الخدمات التي يقدمها موقع تعليم الميكاترونكس؟
+                </summary>
+                <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
+                  يضم الموقع قاعة المحاضرات (اشرح لي)، قاعة الدكتور، خدمة اسأل الدكتور، حل أسئلتي حتى 30 سؤالاً مع التعليل، ارفع محاضرتك PDF وذاكر مع الدكتور، ومختبرات 3D للروبوتات وأنظمة التحكم PLC والأردوينو.
+                </p>
+              </details>
+
+              <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
+                <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
+                  هل يتوفر اشتراك مجاني قبل التفعيل؟
+                </summary>
+                <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
+                  نعم، يحصل كل طالب فور التسجيل على تجربة مجانية لمدة 24 ساعة لاستكشاف خدمات المنصة والمختبرات، كما تتوفر باقات الترم الأول (6000 ريال)، الترم الثاني (6000 ريال)، والاشتراك السنوي الشامل (10000 ريال).
+                </p>
+              </details>
+            </div>
+          </section>
         </div>
       </div>
     </div>
