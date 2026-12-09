@@ -15,7 +15,7 @@ import { ProjectsPage } from './components/Projects/ProjectsPage';
 import { QuizCenterPage } from './components/QuizCenter/QuizCenterPage';
 import { CommunityPage } from './components/Community/CommunityPage';
 import { StudentProfilePage } from './components/StudentProfile/StudentProfilePage';
-import { StudentAuthModal } from './components/StudentProfile/StudentAuthModal';
+import { LandingPage } from './components/Landing/LandingPage';
 import { TrialExpiredLockModal } from './components/StudentProfile/TrialExpiredLockModal';
 import { AdminPortalApp } from './components/OwnerDashboard/AdminPortalApp';
 import { LectureHallPage } from './components/LectureHall/LectureHallPage';
@@ -228,12 +228,12 @@ function StudentPlatformApp({ isDark, setIsDark }: StudentPlatformAppProps) {
     setCurrentTab('doctor_hall');
   };
 
-  const handleAuthSuccess = (updatedUser: UserProfile) => {
+  const handleAuthSuccess = (updatedUser: UserProfile, targetTab?: string) => {
     setUser(updatedUser);
     setHasSession(true);
     setAuthChecking(false);
     setIsUpgradeModalOpen(false);
-    setCurrentTab('home');
+    setCurrentTab(targetTab || currentTab || 'home');
   };
 
   const handleSignOut = async () => {
@@ -259,16 +259,14 @@ function StudentPlatformApp({ isDark, setIsDark }: StudentPlatformAppProps) {
     );
   }
 
-  // Unauthenticated Guest -> Show ONLY Login / Sign Up screen
+  // Unauthenticated Guest -> Full Marketing & Educational Landing Page with Embedded Sign Up / Login
   if (!hasSession) {
     return (
-      <div className="min-h-screen bg-white dark:bg-[#0A192F] text-[#0F172A] dark:text-slate-100 font-sans">
-        <StudentAuthModal
-          isOpen={true}
-          allowClose={false}
-          onSuccess={handleAuthSuccess}
-        />
-      </div>
+      <LandingPage
+        isDark={isDark}
+        setIsDark={setIsDark}
+        onAuthSuccess={handleAuthSuccess}
+      />
     );
   }
 

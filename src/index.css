@@ -9,6 +9,14 @@
   .dark * {
     border-color: var(--color-slate-800, #1e293b);
   }
+  html {
+    scroll-behavior: smooth;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
   html, body {
     font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
     overflow-x: hidden;

@@ -13,6 +13,10 @@ interface StudentAuthModalProps {
   onSuccess: (updatedUser: UserProfile) => void;
   onClose?: () => void;
   allowClose?: boolean;
+  embedded?: boolean;
+  defaultAuthMode?: 'login' | 'signup';
+  defaultPackageIndex?: number;
+  pendingServiceLabel?: string | null;
 }
 
 const normalizePhoneDigits = (raw: string): string => {
@@ -36,8 +40,12 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
   onSuccess,
   onClose,
   allowClose = false,
+  embedded = false,
+  defaultAuthMode = 'login',
+  defaultPackageIndex = 2,
+  pendingServiceLabel = null,
 }) => {
-  const [authMode, setAuthMode] = useState<'signup' | 'login'>('login');
+  const [authMode, setAuthMode] = useState<'signup' | 'login'>(defaultAuthMode);
 
   // Sign Up states (exact requested order)
   const [fullName, setFullName] = useState('');
@@ -60,12 +68,15 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
   const [modalAnnouncements, setModalAnnouncements] = useState<Announcement[]>([]);
 
   useEffect(() => {
+    setAuthMode(defaultAuthMode);
+  }, [defaultAuthMode]);
+
+  useEffect(() => {
+    if (embedded) return;
     fetchAnnouncements().then((data) => {
       setModalAnnouncements(data.filter((a) => a.is_active));
     }).catch(console.error);
-  }, []);
-
-  if (!isOpen) return null;
+  }, [embedded]);
 
   // Package options for pricing
   const PACKAGE_OPTIONS = [
@@ -73,7 +84,16 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
     { label: 'الترم الثاني (6000 ريال)', packageName: 'الترم الثاني', price: '6000 ريال يمني' },
     { label: 'الاشتراك السنوي (10000 ريال)', packageName: 'الاشتراك السنوي', price: '10000 ريال يمني' },
   ];
-  const [selectedPkgIndex, setSelectedPkgIndex] = useState(2);
+  const [selectedPkgIndex, setSelectedPkgIndex] = useState(defaultPackageIndex);
+
+  useEffect(() => {
+    if (defaultPackageIndex >= 0 && defaultPackageIndex < 3) {
+      setSelectedPkgIndex(defaultPackageIndex);
+    }
+  }, [defaultPackageIndex]);
+
+  if (!isOpen) return null;
+
   const selectedPkg = PACKAGE_OPTIONS[selectedPkgIndex];
 
   // Feature 1: Build WhatsApp message dynamically from student fields and selected package
@@ -441,55 +461,56 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
     }
   };
 
-  return (
+  const cardInner = (
     <div
-      className="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden bg-slate-900/75 dark:bg-black/90 backdrop-blur-md animate-fade-in"
-      onClick={() => {
-        if (allowClose && onClose) onClose();
-      }}
+      className={`relative w-full ${
+        embedded
+          ? 'bg-white dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-800 shadow-lg rounded-3xl p-5 sm:p-8'
+          : 'max-w-lg champagne-card dark:bg-[#0F213E] rounded-3xl p-5 sm:p-7 shadow-2xl my-auto'
+      } text-[#0F172A] dark:text-slate-100 text-right overflow-hidden`}
+      onClick={(e) => e.stopPropagation()}
     >
-      <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-6 text-center">
-        <div
-          className="relative w-full max-w-lg champagne-card dark:bg-[#0F213E] rounded-3xl p-5 sm:p-7 shadow-2xl text-[#0F172A] dark:text-slate-100 text-right overflow-hidden my-auto"
-          onClick={(e) => e.stopPropagation()}
+      {/* Close Button when allowed */}
+      {!embedded && allowClose && onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute top-4 left-4 p-2 text-[#475569] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 rounded-full transition-colors z-20"
+          title="إغلاق"
+          aria-label="إغلاق"
         >
-          {/* Ambient Glow Effects */}
-          <div className="hidden dark:block absolute -top-24 -left-24 w-56 h-56 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="hidden dark:block absolute -bottom-24 -right-24 w-56 h-56 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+          <X className="w-4 h-4 sm:w-5 sm:h-5" />
+        </button>
+      )}
 
-          {/* Close Button when allowed */}
-          {allowClose && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="absolute top-4 left-4 p-2 text-[#475569] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white bg-white dark:bg-slate-800/80 border border-[rgba(212,175,55,0.3)] dark:border-transparent hover:bg-[#F8FAFC] dark:hover:bg-slate-700 rounded-full transition-colors z-20"
-              title="إغلاق"
-              aria-label="إغلاق"
-            >
-              <X className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-          )}
+      {/* Pending service notice when coming from clicking a service card */}
+      {pendingServiceLabel && (
+        <div className="mb-4 p-3 rounded-xl bg-[#E0F2FE] dark:bg-cyan-500/15 border border-[#0EA5E9]/40 dark:border-cyan-500/40 text-xs font-bold text-[#0284C7] dark:text-cyan-300 flex items-center gap-2">
+          <GraduationCap className="w-4 h-4 shrink-0" />
+          <span>سجّل الدخول أو ابدأ التجربة المجانية لمدة 24 ساعة للانتقال مباشرة إلى: {pendingServiceLabel}</span>
+        </div>
+      )}
 
-          {/* Modal Header */}
-          <div className="flex items-center gap-3.5 mb-5 border-b border-[rgba(212,175,55,0.25)] dark:border-amber-500/20 pb-4">
-            <div
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl p-0.5 bg-gradient-to-tr from-[#0EA5E9] via-amber-400 to-[#0284C7] shadow-md shrink-0"
-              title="دكتور الميكاترونكس الذكي"
-            >
-              <img src={OFFICIAL_LOGO_URL} alt="Logo" className="w-full h-full object-cover rounded-xl" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6 text-[#0EA5E9] dark:text-amber-400 shrink-0" />
-                <h2 className="text-base sm:text-lg font-bold text-[#0F172A] dark:text-white truncate">
-                  بوابة دخول منصة الدكتور الذكي
-                </h2>
-              </div>
-              <p className="text-[11px] sm:text-xs text-[#475569] dark:text-amber-300/90 font-medium mt-0.5 leading-snug">
-                اشترك بكود التفعيل السنوي أو ابدأ تجربة مجانية لمدة 24 ساعة
-              </p>
-            </div>
+      {/* Modal Header */}
+      <div className="flex items-center gap-3.5 mb-5 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div
+          className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl p-0.5 bg-gradient-to-tr from-[#0EA5E9] via-amber-400 to-[#0284C7] shadow-md shrink-0"
+          title="الدكتور الذكي للميكاترونكس اليمنية"
+        >
+          <img src={OFFICIAL_LOGO_URL} alt="شعار الدكتور الذكي للميكاترونكس" className="w-full h-full object-cover rounded-xl" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6 text-[#0EA5E9] dark:text-amber-400 shrink-0" />
+            <h2 className="text-base sm:text-lg font-bold text-[#0F172A] dark:text-white truncate">
+              بوابة دخول منصة الدكتور الذكي
+            </h2>
           </div>
+          <p className="text-[11px] sm:text-xs text-[#475569] dark:text-amber-300/90 font-medium mt-0.5 leading-snug">
+            اشترك بكود التفعيل أو ابدأ تجربة مجانية لمدة 24 ساعة
+          </p>
+        </div>
+      </div>
 
           {/* Mode Switcher Tabs */}
           <div className="flex items-center gap-2 bg-white dark:bg-slate-900/90 p-1.5 rounded-2xl border border-[rgba(212,175,55,0.3)] dark:border-slate-800 mb-6 text-xs font-bold">
@@ -754,63 +775,82 @@ export const StudentAuthModal: React.FC<StudentAuthModalProps> = ({
             </form>
           )}
 
-          {/* Announcements & Notices Section at Bottom of Login/Signup Page */}
-          <div className="mt-6 pt-4 border-t border-[rgba(212,175,55,0.25)] dark:border-slate-800 space-y-2 text-right">
-            <h3 className="text-xs font-black text-[#0EA5E9] dark:text-amber-400 flex items-center gap-1.5">
-              <span>📢 التنويهات والتعليقات الإرشادية</span>
-            </h3>
-            <div className="space-y-2 max-h-36 overflow-y-auto no-scrollbar pr-1">
-              {modalAnnouncements.length === 0 ? (
-                <p className="text-[11px] text-slate-400 text-center py-2">لا توجد تنويهات حالياً.</p>
-              ) : (
-                modalAnnouncements.map((ann) => (
-                  <div key={ann.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-[#0F172A] dark:text-white">{ann.title}</span>
-                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">{ann.type}</span>
-                    </div>
-                    <p className="text-[10px] text-[#475569] dark:text-slate-300 line-clamp-2 leading-relaxed">{ann.content}</p>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          {!embedded && (
+            <>
+              {/* Announcements & Notices Section at Bottom of Modal */}
+              <div className="mt-6 pt-4 border-t border-[rgba(212,175,55,0.25)] dark:border-slate-800 space-y-2 text-right">
+                <h3 className="text-xs font-black text-[#0EA5E9] dark:text-amber-400 flex items-center gap-1.5">
+                  <span>📢 التنويهات والتعليقات الإرشادية</span>
+                </h3>
+                <div className="space-y-2 max-h-36 overflow-y-auto no-scrollbar pr-1">
+                  {modalAnnouncements.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 text-center py-2">لا توجد تنويهات حالياً.</p>
+                  ) : (
+                    modalAnnouncements.map((ann) => (
+                      <div key={ann.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#0F172A] dark:text-white">{ann.title}</span>
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">{ann.type}</span>
+                        </div>
+                        <p className="text-[10px] text-[#475569] dark:text-slate-300 line-clamp-2 leading-relaxed">{ann.content}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
 
-          {/* Semantic SEO Overview & FAQ Section for Search Engines & New Students */}
-          <section
-            aria-label="نبذة عن منصة دكتور الميكاترونكس الذكي"
-            className="mt-5 pt-4 border-t border-[rgba(212,175,55,0.2)] dark:border-slate-800 space-y-3 text-right"
-          >
-            <div className="space-y-1">
-              <h2 className="text-xs font-black text-[#0F172A] dark:text-white">
-                لماذا تُعد منصة دكتور الميكاترونكس الذكي أفضل موقع تعليمي لمهندسي الميكاترونكس؟
-              </h2>
-              <p className="text-[11px] text-[#475569] dark:text-slate-300 leading-relaxed">
-                منصة تعليمية متخصصة وموقع ميكاترونكس شامل لطلاب ومهندسي الميكاترونكس من السنة الأولى إلى الخامسة: شرح المحاضرات على سبورة ذكية، حل أوراق الأسئلة، مختبرات محاكاة 3D وCircuit Wizard، ومكتبة كتب وحاسبات هندسية متكاملة.
-              </p>
-            </div>
+              {/* Semantic SEO Overview & FAQ Section for Search Engines & New Students */}
+              <section
+                aria-label="نبذة عن منصة دكتور الميكاترونكس الذكي"
+                className="mt-5 pt-4 border-t border-[rgba(212,175,55,0.2)] dark:border-slate-800 space-y-3 text-right"
+              >
+                <div className="space-y-1">
+                  <h2 className="text-xs font-black text-[#0F172A] dark:text-white">
+                    لماذا تُعد منصة دكتور الميكاترونكس الذكي أفضل موقع تعليمي لمهندسي الميكاترونكس؟
+                  </h2>
+                  <p className="text-[11px] text-[#475569] dark:text-slate-300 leading-relaxed">
+                    منصة تعليمية متخصصة وموقع ميكاترونكس شامل لطلاب ومهندسي الميكاترونكس من السنة الأولى إلى الخامسة: شرح المحاضرات على سبورة ذكية، حل أوراق الأسئلة، مختبرات محاكاة 3D وCircuit Wizard، ومكتبة كتب وحاسبات هندسية متكاملة.
+                  </p>
+                </div>
 
-            <div className="space-y-1.5">
-              <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
-                <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
-                  ما الخدمات التي يقدمها موقع تعليم الميكاترونكس؟
-                </summary>
-                <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
-                  يضم الموقع قاعة المحاضرات (اشرح لي)، قاعة الدكتور، خدمة اسأل الدكتور، حل أسئلتي حتى 30 سؤالاً مع التعليل، ارفع محاضرتك PDF وذاكر مع الدكتور، ومختبرات 3D للروبوتات وأنظمة التحكم PLC والأردوينو.
-                </p>
-              </details>
+                <div className="space-y-1.5">
+                  <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
+                    <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
+                      ما الخدمات التي يقدمها موقع تعليم الميكاترونكس؟
+                    </summary>
+                    <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
+                      يضم الموقع قاعة المحاضرات (اشرح لي)، قاعة الدكتور، خدمة اسأل الدكتور، حل أسئلتي حتى 30 سؤالاً مع التعليل، ارفع محاضرتك PDF وذاكر مع الدكتور، ومختبرات 3D للروبوتات وأنظمة التحكم PLC والأردوينو.
+                    </p>
+                  </details>
 
-              <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
-                <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
-                  هل يتوفر اشتراك مجاني قبل التفعيل؟
-                </summary>
-                <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
-                  نعم، يحصل كل طالب فور التسجيل على تجربة مجانية لمدة 24 ساعة لاستكشاف خدمات المنصة والمختبرات، كما تتوفر باقات الترم الأول (6000 ريال)، الترم الثاني (6000 ريال)، والاشتراك السنوي الشامل (10000 ريال).
-                </p>
-              </details>
-            </div>
-          </section>
-        </div>
+                  <details className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px]">
+                    <summary className="font-bold text-[#0F172A] dark:text-slate-100 cursor-pointer">
+                      هل يتوفر اشتراك مجاني قبل التفعيل؟
+                    </summary>
+                    <p className="mt-1.5 text-[#475569] dark:text-slate-300 leading-relaxed">
+                      نعم، يحصل كل طالب فور التسجيل على تجربة مجانية لمدة 24 ساعة لاستكشاف خدمات المنصة والمختبرات، كما تتوفر باقات الترم الأول (6000 ريال)، الترم الثاني (6000 ريال)، والاشتراك السنوي الشامل (10000 ريال).
+                    </p>
+                  </details>
+                </div>
+              </section>
+            </>
+          )}
+    </div>
+  );
+
+  if (embedded) {
+    return cardInner;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden bg-slate-900/75 dark:bg-black/90 backdrop-blur-md animate-fade-in"
+      onClick={() => {
+        if (allowClose && onClose) onClose();
+      }}
+    >
+      <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-6 text-center">
+        {cardInner}
       </div>
     </div>
   );
