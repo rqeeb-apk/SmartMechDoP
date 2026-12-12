@@ -54,6 +54,30 @@ const getGeminiClient = () => {
   });
 };
 
+// Dedicated v1beta client for Gemini 3.8 TTS (speechMetadata & speechConfig require v1beta)
+let ttsAiSingleton: GoogleGenAI | null = null;
+const getTtsGeminiClient = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    console.error('[Gemini TTS Client Error] GEMINI_API_KEY is not defined in process.env');
+    throw new Error(
+      'مفتاح GEMINI_API_KEY غير مهيأ في متغيرات البيئة في الخادم. يرجى إضافته لتوليد التعليق الصوتي.'
+    );
+  }
+  if (!ttsAiSingleton) {
+    ttsAiSingleton = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return ttsAiSingleton;
+};
+
 /**
  * Approximate token estimator:
  * English: ~1 token / 4 chars
@@ -3214,6 +3238,184 @@ ownerRouter.post('/codes/import', requireOwnerAuth, (req: Request, res: Response
 
 ownerRouter.get('/logs', requireOwnerAuth, (_req: Request, res: Response) => {
   return res.json({ success: true, logs: securityAuditLogs });
+});
+
+const PROMO_VOICE_ALLOWLIST = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+
+const PROMO_STYLE_DIRECTIONS: Record<string, string> = {
+  enthusiastic_ad:
+    'Warm, charismatic, persuasive Yemeni Arabic commercial voiceover (لهجة يمنية محببة وواضحة ومقنعة، بنبرة إعلان احترافي حماسي ومشوق لطلاب الهندسة والجامعات، مع مخارج حروف واضحة ووقفات إعلانية طبيعية).',
+  calm_mentor:
+    'Wise, confident, reassuring Yemeni university engineering professor voice (نبرة دكتور ميكاترونكس يمني ودود وواثق، يتحدث بلهجة يمنية راقية ومفهومة وبإيقاع متزن يشرح قيمة المنصة للطلاب).',
+  energetic_youth:
+    'Upbeat, fast-paced, relatable young Yemeni tech creator voice ideal for TikTok and Instagram Reels sponsored ads (نبرة شبابية يمنية نشيطة وسريعة الإيقاع مناسبة لريلز وتيك توك، حماسية وطبيعية جداً).',
+};
+
+const PROMO_DIALECT_LABELS: Record<string, string> = {
+  general_yemeni: 'Yemeni Arabic dialect clear across all Yemeni governorates (لهجة يمنية بيضاء مفهومة وجذابة)',
+  sanaani: "Natural San'ani Yemeni Arabic accent (لكنة يمنية صنعانية دافئة وأصيلة ومفهومة)",
+  taizzi_adeni: 'Natural Southern/Taizzi-Adeni Yemeni Arabic warmth (لهجة يمنية تعزية عدنية لطيفة ومحببة)',
+};
+
+ownerRouter.post('/promo-voiceover', requireOwnerAuth, async (req: Request, res: Response) => {
+  try {
+    const rawScript = typeof req.body?.scriptText === 'string' ? req.body.scriptText.trim() : '';
+    if (rawScript.length < 10 || rawScript.length > 4000) {
+      return res.status(400).json({
+        success: false,
+        error: 'يجب أن يكون نص التعليق الصوتي بين 10 و 4000 حرف.',
+      });
+    }
+
+    const requestedVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Fenrir';
+    const voiceName = PROMO_VOICE_ALLOWLIST.has(requestedVoice) ? requestedVoice : 'Fenrir';
+
+    const requestedStyle = typeof req.body?.voiceStyle === 'string' ? req.body.voiceStyle.trim() : 'enthusiastic_ad';
+    const styleDesc = PROMO_STYLE_DIRECTIONS[requestedStyle] || PROMO_STYLE_DIRECTIONS.enthusiastic_ad;
+
+    const requestedDialect = typeof req.body?.dialectRegion === 'string' ? req.body.dialectRegion.trim() : 'general_yemeni';
+    const dialectDesc = PROMO_DIALECT_LABELS[requestedDialect] || PROMO_DIALECT_LABELS.general_yemeni;
+
+    const ttsAi = getTtsGeminiClient();
+    const response = await ttsAi.models.generateContent({
+      model: 'gemini-3.8-flash-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: rawScript,
+              speechMetadata: {
+                style: `${styleDesc} Speak strictly in ${dialectDesc}. Deliver as a crisp sponsored social media commercial.`,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const part = response.candidates?.[0]?.content?.parts?.find((p) => Boolean(p?.inlineData?.data));
+    const audioBase64 = part?.inlineData?.data;
+    const mimeType = part?.inlineData?.mimeType || 'audio/wav';
+
+    if (!audioBase64) {
+      return res.status(502).json({
+        success: false,
+        error: 'لم يرجع نموذج الصوت أي بيانات صوتية. يرجى إعادة المحاولة بنص أقصر أو مختلف.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      audioBase64,
+      mimeType,
+      model: 'gemini-3.8-flash-tts',
+      voiceName,
+    });
+  } catch (err: any) {
+    console.error('[Owner Promo Voiceover Error]:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'تعذر توليد التعليق الصوتي اليمني عبر الخادم.',
+    });
+  }
+});
+
+ownerRouter.post('/promo-script', requireOwnerAuth, async (req: Request, res: Response) => {
+  try {
+    const campaignGoal =
+      typeof req.body?.campaignGoal === 'string' && req.body.campaignGoal.trim()
+        ? req.body.campaignGoal.trim().slice(0, 300)
+        : 'إعلان تعريفي شامل بجميع خدمات منصة دكتور الميكاترونكس الذكي';
+    const durationMode =
+      req.body?.durationMode === 'short_25s' || req.body?.durationMode === 'full_65s'
+        ? req.body.durationMode
+        : 'medium_45s';
+    const dialectRegion =
+      typeof req.body?.dialectRegion === 'string' ? req.body.dialectRegion.trim() : 'general_yemeni';
+
+    const targetWords =
+      durationMode === 'short_25s' ? '55 إلى 75 كلمة (مناسب لريلز 25 ثانية)' : durationMode === 'full_65s' ? '130 إلى 160 كلمة (إعلان تفصيلي 60 ثانية)' : '85 إلى 115 كلمة (إعلان ممول مثالي 40 ثانية)';
+
+    const dialectNote =
+      dialectRegion === 'sanaani'
+        ? 'باللهجة اليمنية الصنعانية الدافئة والمحببة'
+        : dialectRegion === 'taizzi_adeni'
+          ? 'باللهجة اليمنية التعزية/العدنية القريبة من الشباب'
+          : 'باللهجة اليمنية البيضاء الواضحة والمألوفة لجميع الطلاب في اليمن';
+
+    const ai = getGeminiClient();
+    const result = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `أنت كاتب إعلانات محترف متخصص في الحملات الممولة في اليمن والتعليم الهندسي.
+اكتب سكريبت تعليق صوتي إعلاني (${targetWords}) لمنصة "دكتور الميكاترونكس الذكي" (${campaignGoal})، ${dialectNote}.
+
+معلومات حقيقية يجب الالتزام بها حرفياً وعدم تغييرها:
+- اسم المنصة: دكتور الميكاترونكس الذكي (Dr. Mecha Smart).
+- الخدمات: قاعة المحاضرات الذكية بالسبورة والصوت، المختبر ثلاثي الأبعاد (روبوتات، أردوينو، تحكم، دوائر)، اسأل الدكتور الذكي، الشرح والتلخيص الذكي لملفات PDF والصور، المكتبة الهندسية، الحاسبات الهندسية، وبنك الاختبارات ومشاريع التخرج.
+- الأسعار الحقيقية: تجربة مجانية 24 ساعة، باقة الترم الدراسي 6,000 ريال يمني، والباقة السنوية 10,000 ريال يمني فقط.
+- رابط المنصة: dr-mechasmart.online.
+
+أعد النتيجة بصيغة JSON صالحة فقط بدون أي markdown، بالشكل التالي:
+{
+  "scenes": [
+    {
+      "badge": "نص قصير جداً للشارة",
+      "headline": "عنوان رئيسي جذاب من 4-7 كلمات",
+      "subtitle": "وصف سطر واحد",
+      "narration": "جزء التعليق الصوتي باللهجة اليمنية لهذا المشهد"
+    }
+  ]
+}
+أنشئ 6 إلى 7 مشاهد مترابطة تشكل قصة إعلانية قوية تبدأ بـ Hook وتنتهي بـ CTA واضح.`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+      },
+    });
+
+    const rawText = (result.text || '').trim();
+    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleanedJson);
+
+    if (!Array.isArray(parsed?.scenes) || parsed.scenes.length === 0) {
+      throw new Error('لم يتمكن الذكاء الاصطناعي من بناء مشاهد السكريبت.');
+    }
+
+    const sanitizedScenes = parsed.scenes.slice(0, 8).map((sc: any, idx: number) => ({
+      badge: String(sc?.badge || `مشهد ${idx + 1}`).slice(0, 60),
+      headline: String(sc?.headline || '').slice(0, 120),
+      subtitle: String(sc?.subtitle || '').slice(0, 180),
+      narration: String(sc?.narration || '').slice(0, 600),
+    }));
+
+    return res.json({
+      success: true,
+      scenes: sanitizedScenes,
+    });
+  } catch (err: any) {
+    console.error('[Owner Promo Script Error]:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'تعذر توليد السكريبت الإعلاني باللهجة اليمنية.',
+    });
+  }
 });
 
 // Doctor Console Server-Side Authentication

@@ -3,7 +3,7 @@ import {
   ShieldAlert, Users, BookOpen, Layers, Cpu, Key, Database, Download, Upload,
   Activity, CheckCircle, Trash2, Plus, Copy, Search, RefreshCw, Printer, AlertTriangle,
   CreditCard, DollarSign, Settings, Sliders, Lock, Zap, Eye, BarChart3, Bot, Check, FileText,
-  TrendingUp, PieChart as PieChartIcon, MessageSquare, Share2
+  TrendingUp, PieChart as PieChartIcon, MessageSquare, Share2, Film
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -24,6 +24,7 @@ import { SecurityLog, SupabaseActivationCode } from '../../types';
 import { fetchAnnouncements, saveAnnouncement, deleteAnnouncement, Announcement } from '../../services/announcementsService';
 import { fetchFeedbacks, updateFeedbackStatus, PlatformFeedback } from '../../services/feedbackService';
 import { ServicesPromoStudioTab } from './ServicesPromoStudioTab';
+import { PromoVideoStudioTab } from './PromoVideoStudioTab';
 
 interface OwnerDashboardPageProps {
   ownerToken?: string | null;
@@ -36,7 +37,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({ ownerTok
   const projects = getStoredProjects();
 
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'students' | 'pricing' | 'codes' | 'doctors' | 'content' | 'labs3d' | 'ai_quota' | 'avatar' | 'logs' | 'system' | 'finance' | 'announcements' | 'feedback' | 'services_promo'
+    'overview' | 'students' | 'pricing' | 'codes' | 'doctors' | 'content' | 'labs3d' | 'ai_quota' | 'avatar' | 'logs' | 'system' | 'finance' | 'announcements' | 'feedback' | 'services_promo' | 'promo_video'
   >('overview');
 
   // Feedback state
@@ -460,6 +461,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({ ownerTok
     { id: 'announcements', label: '13. 📢 إدارة التنويهات', icon: FileText },
     { id: 'feedback', label: '14. 💡 الاقتراحات والمشاكل', icon: MessageSquare },
     { id: 'services_promo', label: '15. شرح الخدمات وبوسترات النشر', icon: Share2 },
+    { id: 'promo_video', label: '16. 🎬 فيديو الإعلان (صوت يمني)', icon: Film },
   ];
 
   return (
@@ -1690,6 +1692,9 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({ ownerTok
 
       {/* SECTION 15: PLATFORM SERVICES EXPLANATION & SOCIAL POSTER STUDIO */}
       {activeTab === 'services_promo' && <ServicesPromoStudioTab />}
+
+      {/* SECTION 16: YEMENI VOICEOVER PROMO VIDEO STUDIO */}
+      {activeTab === 'promo_video' && <PromoVideoStudioTab ownerToken={ownerToken} />}
     </div>
   );
 };
