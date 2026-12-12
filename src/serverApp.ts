@@ -35,47 +35,234 @@ const app = express();
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
-// Lazy init Gemini SDK with explicit error reporting
-const getGeminiClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    console.error('[Gemini Client Error] GEMINI_API_KEY is not defined in process.env');
-    throw new Error(
-      'مفتاح GEMINI_API_KEY غير مهيأ في متغيرات البيئة (Environment Variables) في Vercel. يرجى إضافته من Project Settings > Environment Variables.'
-    );
+// ==========================================
+// SERVER-SIDE GEMINI KEY POOL & FAILOVER ENGINE
+// ==========================================
+type AiKeyRole = 'primary' | 'backup';
+type AiKeyMode = 'auto_failover' | 'force_backup';
+
+interface AiKeyCandidate {
+  role: AiKeyRole;
+  apiKey: string;
+  source: 'env' | 'dashboard';
+}
+
+let runtimeBackupApiKey: string | null = null;
+let aiKeyMode: AiKeyMode = 'auto_failover';
+
+const aiKeyStats = {
+  currentlyServingWith: 'primary' as AiKeyRole | 'none',
+  failoverCount: 0,
+  lastFailoverAt: null as string | null,
+  lastPrimaryError: null as { message: string; at: string } | null,
+  lastBackupError: null as { message: string; at: string } | null,
+  backupAddedAt: null as string | null,
+  backupVerifiedAt: null as string | null,
+};
+
+const geminiClientCache = new Map<string, GoogleGenAI>();
+
+function getPrimaryApiKey(): string | null {
+  const key = (process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '').trim();
+  return key || null;
+}
+
+function getBackupApiKeyInfo(): { apiKey: string | null; source: 'dashboard' | 'env' | 'none' } {
+  if (runtimeBackupApiKey && runtimeBackupApiKey.trim()) {
+    return { apiKey: runtimeBackupApiKey.trim(), source: 'dashboard' };
   }
-  return new GoogleGenAI({
+  const envBackup = (process.env.GEMINI_BACKUP_API_KEY || '').trim();
+  if (envBackup) {
+    return { apiKey: envBackup, source: 'env' };
+  }
+  return { apiKey: null, source: 'none' };
+}
+
+function maskApiKeyPreview(key: string | null): string | null {
+  if (!key) return null;
+  const trimmed = key.trim();
+  if (trimmed.length <= 10) return '••••' + trimmed.slice(-4);
+  return `${trimmed.slice(0, 6)}••••••${trimmed.slice(-4)}`;
+}
+
+function sanitizeAiErrorMessage(raw: string): string {
+  let cleaned = String(raw || 'خطأ غير معروف');
+  const primary = getPrimaryApiKey();
+  const backup = getBackupApiKeyInfo().apiKey;
+  if (primary && cleaned.includes(primary)) {
+    cleaned = cleaned.split(primary).join('[PRIMARY_KEY]');
+  }
+  if (backup && cleaned.includes(backup)) {
+    cleaned = cleaned.split(backup).join('[BACKUP_KEY]');
+  }
+  // Redact any Google AIza... pattern accidentally echoed by upstream errors
+  cleaned = cleaned.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]');
+  return cleaned;
+}
+
+function getOrderedApiKeyCandidates(): AiKeyCandidate[] {
+  const primary = getPrimaryApiKey();
+  const backupInfo = getBackupApiKeyInfo();
+  const list: AiKeyCandidate[] = [];
+
+  if (aiKeyMode === 'force_backup' && backupInfo.apiKey) {
+    list.push({ role: 'backup', apiKey: backupInfo.apiKey, source: backupInfo.source === 'dashboard' ? 'dashboard' : 'env' });
+    if (primary && primary !== backupInfo.apiKey) {
+      list.push({ role: 'primary', apiKey: primary, source: 'env' });
+    }
+    return list;
+  }
+
+  if (primary) {
+    list.push({ role: 'primary', apiKey: primary, source: 'env' });
+  }
+  if (backupInfo.apiKey && backupInfo.apiKey !== primary) {
+    list.push({
+      role: 'backup',
+      apiKey: backupInfo.apiKey,
+      source: backupInfo.source === 'dashboard' ? 'dashboard' : 'env',
+    });
+  }
+  return list;
+}
+
+function getClientForKey(apiKey: string, tts = false): GoogleGenAI {
+  const cacheKey = `${tts ? 'v1beta' : 'v1'}:${apiKey}`;
+  const cached = geminiClientCache.get(cacheKey);
+  if (cached) return cached;
+
+  const client = new GoogleGenAI({
     apiKey,
+    ...(tts ? { apiVersion: 'v1beta' } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+
+  if (geminiClientCache.size > 16) {
+    const firstKey = geminiClientCache.keys().next().value;
+    if (firstKey) geminiClientCache.delete(firstKey);
+  }
+  geminiClientCache.set(cacheKey, client);
+  return client;
+}
+
+function getAiKeysPublicStatus() {
+  const primary = getPrimaryApiKey();
+  const backupInfo = getBackupApiKeyInfo();
+  return {
+    primaryConfigured: Boolean(primary),
+    primaryMasked: maskApiKeyPreview(primary),
+    backupConfigured: Boolean(backupInfo.apiKey),
+    backupMasked: maskApiKeyPreview(backupInfo.apiKey),
+    backupSource: backupInfo.source,
+    mode: aiKeyMode,
+    currentlyServingWith:
+      primary || backupInfo.apiKey ? aiKeyStats.currentlyServingWith : ('none' as const),
+    failoverCount: aiKeyStats.failoverCount,
+    lastFailoverAt: aiKeyStats.lastFailoverAt,
+    lastPrimaryError: aiKeyStats.lastPrimaryError,
+    lastBackupError: aiKeyStats.lastBackupError,
+    backupAddedAt: aiKeyStats.backupAddedAt,
+    backupVerifiedAt: aiKeyStats.backupVerifiedAt,
+  };
+}
+
+function isKeyOrQuotaFailure(err: any): boolean {
+  const msg = String(err?.message || JSON.stringify(err || {})).toUpperCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 429 ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('API KEY NOT VALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('QUOTA') ||
+    msg.includes('BILLING') ||
+    msg.includes('EXPIRED')
+  );
+}
+
+async function executeWithGeminiKeyFailover<T>(
+  runner: (ai: GoogleGenAI, candidate: AiKeyCandidate) => Promise<T>,
+  options?: { tts?: boolean; operationName?: string }
+): Promise<T> {
+  const candidates = getOrderedApiKeyCandidates();
+  if (candidates.length === 0) {
+    throw new Error(
+      'مفتاح GEMINI_API_KEY غير مهيأ في الخادم. يمكنك إضافة مفتاح ذكاء اصطناعي إضافي فوراً من لوحة المالك.'
+    );
+  }
+
+  let lastErr: any = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const client = getClientForKey(candidate.apiKey, Boolean(options?.tts));
+    try {
+      const result = await runner(client, candidate);
+      aiKeyStats.currentlyServingWith = candidate.role;
+      return result;
+    } catch (err: any) {
+      lastErr = err;
+      const safeMsg = sanitizeAiErrorMessage(err?.message || String(err || 'Upstream error'));
+      const nowIso = new Date().toISOString();
+      if (candidate.role === 'primary') {
+        aiKeyStats.lastPrimaryError = { message: safeMsg.slice(0, 220), at: nowIso };
+      } else {
+        aiKeyStats.lastBackupError = { message: safeMsg.slice(0, 220), at: nowIso };
+      }
+
+      if (i + 1 < candidates.length) {
+        const nextCandidate = candidates[i + 1];
+        aiKeyStats.failoverCount += 1;
+        aiKeyStats.lastFailoverAt = nowIso;
+        aiKeyStats.currentlyServingWith = nextCandidate.role;
+        console.warn(
+          `[AI Key Failover] ${options?.operationName || 'AI Call'}: ${candidate.role} failed (${safeMsg.slice(0, 120)}), switching to ${nextCandidate.role}...`
+        );
+        if (typeof addAuditLog === 'function') {
+          addAuditLog({
+            event: `تبديل تلقائي لمفتاح الذكاء الاصطناعي (${nextCandidate.role === 'backup' ? 'الإضافي' : 'الأساسي'})`,
+            category: 'ai_quota',
+            ip: '127.0.0.1',
+            details: `فشل المفتاح ${candidate.role === 'primary' ? 'الأساسي' : 'الإضافي'} في ${options?.operationName || 'الخدمة'} وتمت المتابعة بالمفتاح البديل تلقائياً.`,
+            severity: 'warning',
+          });
+        }
+      }
+    }
+  }
+
+  throw new Error(sanitizeAiErrorMessage(lastErr?.message || 'تعذر تنفيذ طلب الذكاء الاصطناعي.'));
+}
+
+// Lazy init Gemini SDK with failover preference
+const getGeminiClient = () => {
+  const candidates = getOrderedApiKeyCandidates();
+  if (candidates.length === 0) {
+    console.error('[Gemini Client Error] No GEMINI_API_KEY or backup key configured');
+    throw new Error(
+      'مفتاح GEMINI_API_KEY غير مهيأ في متغيرات البيئة. يرجى إضافته أو تفعيل مفتاح إضافي من لوحة المالك.'
+    );
+  }
+  return getClientForKey(candidates[0].apiKey, false);
 };
 
 // Dedicated v1beta client for Gemini 3.8 TTS (speechMetadata & speechConfig require v1beta)
-let ttsAiSingleton: GoogleGenAI | null = null;
 const getTtsGeminiClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    console.error('[Gemini TTS Client Error] GEMINI_API_KEY is not defined in process.env');
+  const candidates = getOrderedApiKeyCandidates();
+  if (candidates.length === 0) {
+    console.error('[Gemini TTS Client Error] No GEMINI_API_KEY or backup key configured');
     throw new Error(
-      'مفتاح GEMINI_API_KEY غير مهيأ في متغيرات البيئة في الخادم. يرجى إضافته لتوليد التعليق الصوتي.'
+      'مفتاح GEMINI_API_KEY غير مهيأ في متغيرات البيئة في الخادم. يرجى إضافته أو تفعيل مفتاح إضافي من لوحة المالك.'
     );
   }
-  if (!ttsAiSingleton) {
-    ttsAiSingleton = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return ttsAiSingleton;
+  return getClientForKey(candidates[0].apiKey, true);
 };
 
 /**
@@ -180,82 +367,97 @@ async function generateGeminiContentWithRetry(params: {
   fallbackModel?: string;
   maxAttempts?: number;
 }): Promise<string> {
-  const ai = getGeminiClient();
   const modelCascade = [
     params.primaryModel || 'gemini-4-hydrogen',
     params.fallbackModel || 'gemini-3.1-flash-lite',
     'gemini-flash-latest',
   ];
+  const hasBackup = getOrderedApiKeyCandidates().length > 1;
   const maxAttempts = params.maxAttempts || 3;
 
-  let attempt = 0;
+  return executeWithGeminiKeyFailover(
+    async (ai, candidate) => {
+      let attempt = 0;
 
-  while (attempt < maxAttempts) {
-    const currentModel = modelCascade[Math.min(attempt, modelCascade.length - 1)];
-    attempt++;
-    try {
-      console.log(`[AI Engine Fast] Attempt ${attempt}/${maxAttempts} using model: ${currentModel}`);
+      while (attempt < maxAttempts) {
+        const currentModel = modelCascade[Math.min(attempt, modelCascade.length - 1)];
+        attempt++;
+        try {
+          console.log(
+            `[AI Engine Fast] (${candidate.role}) Attempt ${attempt}/${maxAttempts} using model: ${currentModel}`
+          );
 
-      const configPayload: any = { ...(params.config || {}) };
-      if (configPayload.tools && configPayload.tools.length > 0) {
-        delete configPayload.responseMimeType;
-        delete configPayload.responseSchema;
-      }
-      if (currentModel === 'gemini-4-hydrogen') {
-        delete configPayload.temperature;
-        delete configPayload.topP;
-        delete configPayload.topK;
-        if (configPayload.thinkingConfig?.thinkingBudget !== undefined) {
-          delete configPayload.thinkingConfig;
+          const configPayload: any = { ...(params.config || {}) };
+          if (configPayload.tools && configPayload.tools.length > 0) {
+            delete configPayload.responseMimeType;
+            delete configPayload.responseSchema;
+          }
+          if (currentModel === 'gemini-4-hydrogen') {
+            delete configPayload.temperature;
+            delete configPayload.topP;
+            delete configPayload.topK;
+            if (configPayload.thinkingConfig?.thinkingBudget !== undefined) {
+              delete configPayload.thinkingConfig;
+            }
+          }
+
+          const response = await ai.models.generateContent({
+            model: currentModel,
+            contents: params.contents,
+            config: configPayload,
+          });
+          return response.text || '';
+        } catch (err: any) {
+          const errMsg = sanitizeAiErrorMessage(String(err?.message || JSON.stringify(err || {})));
+          // If this is a key/quota error and a backup key exists, fail over immediately without wasting retry waits
+          if (hasBackup && isKeyOrQuotaFailure(err)) {
+            throw err;
+          }
+
+          const isRetryable =
+            err?.status === 429 ||
+            err?.code === 429 ||
+            err?.status === 503 ||
+            err?.code === 503 ||
+            errMsg.includes('RESOURCE_EXHAUSTED') ||
+            errMsg.includes('Quota exceeded') ||
+            errMsg.includes('limit exceeded') ||
+            errMsg.includes('high demand') ||
+            errMsg.includes('UNAVAILABLE') ||
+            errMsg.includes('overloaded') ||
+            errMsg.includes('Temporarily Unavailable');
+
+          console.warn(
+            `[AI Engine] (${candidate.role}) Error on attempt ${attempt} with model ${currentModel}:`,
+            errMsg.slice(0, 180)
+          );
+
+          if (!isRetryable && attempt < maxAttempts) {
+            console.log(`[AI Engine] Switching to next model in cascade...`);
+            continue;
+          }
+
+          if (attempt >= maxAttempts) {
+            const retryDelayMs = parseRetryDelayMs(err);
+            const retrySec = Math.ceil(retryDelayMs / 1000);
+            throw new Error(
+              `خادم الذكاء الاصطناعي مشغول حالياً أو تعذر الوصول للنموذج. يرجى المحاولة بعد ${retrySec} ثانية.`
+            );
+          }
+
+          const backoffDelay = 900 * attempt + Math.floor(Math.random() * 400);
+          await new Promise((resolve) => setTimeout(resolve, backoffDelay));
         }
       }
 
-      const response = await ai.models.generateContent({
-        model: currentModel,
-        contents: params.contents,
-        config: configPayload,
-      });
-      return response.text || '';
-    } catch (err: any) {
-      const errMsg = String(err?.message || JSON.stringify(err || {}));
-      const isRetryable =
-        err?.status === 429 ||
-        err?.code === 429 ||
-        err?.status === 503 ||
-        err?.code === 503 ||
-        errMsg.includes('RESOURCE_EXHAUSTED') ||
-        errMsg.includes('Quota exceeded') ||
-        errMsg.includes('limit exceeded') ||
-        errMsg.includes('high demand') ||
-        errMsg.includes('UNAVAILABLE') ||
-        errMsg.includes('overloaded') ||
-        errMsg.includes('Temporarily Unavailable');
-
-      console.warn(`[AI Engine] Error on attempt ${attempt} with model ${currentModel}:`, errMsg.slice(0, 180));
-
-      if (!isRetryable && attempt < maxAttempts) {
-        console.log(`[AI Engine] Switching to next model in cascade...`);
-        continue;
-      }
-
-      if (attempt >= maxAttempts) {
-        const retryDelayMs = parseRetryDelayMs(err);
-        const retrySec = Math.ceil(retryDelayMs / 1000);
-        throw new Error(
-          `خادم الذكاء الاصطناعي مشغول حالياً أو تعذر الوصول للنموذج. يرجى المحاولة بعد ${retrySec} ثانية.`
-        );
-      }
-
-      const backoffDelay = 900 * attempt + Math.floor(Math.random() * 400);
-      await new Promise((resolve) => setTimeout(resolve, backoffDelay));
-    }
-  }
-
-  throw new Error('تعذر إكمال طلب الشرح بعد عدة محاولات. يرجى إعادة المحاولة لاحقاً.');
+      throw new Error('تعذر إكمال طلب الشرح بعد عدة محاولات. يرجى إعادة المحاولة لاحقاً.');
+    },
+    { operationName: 'Content Generation' }
+  );
 }
 
 /**
- * Robust Gemini Streaming Content Generator with SSE support and zero-delay model cascade
+ * Robust Gemini Streaming Content Generator with SSE support, key failover, and zero-delay model cascade
  */
 async function generateGeminiContentStreamWithRetry(params: {
   contents: any;
@@ -266,64 +468,81 @@ async function generateGeminiContentStreamWithRetry(params: {
   onChunk: (text: string) => void;
   onStatus?: (message: string) => void;
 }): Promise<string> {
-  const ai = getGeminiClient();
   const modelCascade = [
     params.primaryModel || 'gemini-4-hydrogen',
     params.fallbackModel || 'gemini-3.1-flash-lite',
     'gemini-flash-latest',
   ];
+  const hasBackup = getOrderedApiKeyCandidates().length > 1;
   const maxAttempts = params.maxAttempts || 3;
-  let attempt = 0;
 
-  while (attempt < maxAttempts) {
-    const currentModel = modelCascade[Math.min(attempt, modelCascade.length - 1)];
-    attempt++;
-    try {
-      console.log(`[AI Streaming Engine] Attempt ${attempt}/${maxAttempts} with model: ${currentModel}`);
-      if (params.onStatus) {
-        params.onStatus(`جاري بث الشرح مباشرة عبر النموذج الذكي (${currentModel})...`);
-      }
+  return executeWithGeminiKeyFailover(
+    async (ai, candidate) => {
+      let attempt = 0;
 
-      const configPayload: any = { ...(params.config || {}) };
-      if (currentModel === 'gemini-4-hydrogen') {
-        delete configPayload.temperature;
-        delete configPayload.topP;
-        delete configPayload.topK;
-        if (configPayload.thinkingConfig?.thinkingBudget !== undefined) {
-          delete configPayload.thinkingConfig;
+      while (attempt < maxAttempts) {
+        const currentModel = modelCascade[Math.min(attempt, modelCascade.length - 1)];
+        attempt++;
+        let emittedAnyChunk = false;
+        try {
+          console.log(
+            `[AI Streaming Engine] (${candidate.role}) Attempt ${attempt}/${maxAttempts} with model: ${currentModel}`
+          );
+          if (params.onStatus) {
+            params.onStatus(`جاري بث الشرح مباشرة عبر النموذج الذكي (${currentModel})...`);
+          }
+
+          const configPayload: any = { ...(params.config || {}) };
+          if (currentModel === 'gemini-4-hydrogen') {
+            delete configPayload.temperature;
+            delete configPayload.topP;
+            delete configPayload.topK;
+            if (configPayload.thinkingConfig?.thinkingBudget !== undefined) {
+              delete configPayload.thinkingConfig;
+            }
+          }
+
+          const streamResult = await ai.models.generateContentStream({
+            model: currentModel,
+            contents: params.contents,
+            config: configPayload,
+          });
+
+          let fullText = '';
+          for await (const chunk of streamResult) {
+            const text = chunk.text || '';
+            if (text) {
+              emittedAnyChunk = true;
+              fullText += text;
+              params.onChunk(text);
+            }
+          }
+
+          return fullText;
+        } catch (err: any) {
+          const errMsg = sanitizeAiErrorMessage(String(err?.message || JSON.stringify(err || {})));
+          console.warn(
+            `[AI Stream Error] (${candidate.role}) Attempt ${attempt} failed with ${currentModel}:`,
+            errMsg.slice(0, 150)
+          );
+
+          if (!emittedAnyChunk && hasBackup && isKeyOrQuotaFailure(err)) {
+            throw err;
+          }
+
+          if (attempt >= maxAttempts) {
+            throw new Error(sanitizeAiErrorMessage(err?.message || 'تعذر استكمال بث الشرح بعد عدة محاولات.'));
+          }
+
+          const backoffDelay = 900 * attempt + Math.floor(Math.random() * 400);
+          await new Promise((resolve) => setTimeout(resolve, backoffDelay));
         }
       }
 
-      const streamResult = await ai.models.generateContentStream({
-        model: currentModel,
-        contents: params.contents,
-        config: configPayload,
-      });
-
-      let fullText = '';
-      for await (const chunk of streamResult) {
-        const text = chunk.text || '';
-        if (text) {
-          fullText += text;
-          params.onChunk(text);
-        }
-      }
-
-      return fullText;
-    } catch (err: any) {
-      const errMsg = String(err?.message || JSON.stringify(err || {}));
-      console.warn(`[AI Stream Error] Attempt ${attempt} failed with ${currentModel}:`, errMsg.slice(0, 150));
-
-      if (attempt >= maxAttempts) {
-        throw new Error(err?.message || 'تعذر استكمال بث الشرح بعد عدة محاولات.');
-      }
-
-      const backoffDelay = 900 * attempt + Math.floor(Math.random() * 400);
-      await new Promise((resolve) => setTimeout(resolve, backoffDelay));
-    }
-  }
-
-  throw new Error('فشلت جميع محاولات بث الشرح من خادم الذكاء الاصطناعي.');
+      throw new Error('فشلت جميع محاولات بث الشرح من خادم الذكاء الاصطناعي.');
+    },
+    { operationName: 'Streaming Generation' }
+  );
 }
 
 // ==========================================
@@ -803,7 +1022,7 @@ function createVercelAiSdkStream(params: {
   streamType: 'explain' | 'summarize';
 }): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  const keyCandidates = getOrderedApiKeyCandidates();
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -862,83 +1081,121 @@ function createVercelAiSdkStream(params: {
       let accumulatedText = '';
       let streamSucceeded = false;
 
-      // Primary engine: Vercel AI SDK's streamText
-      if (!params.isBase64 && apiKey) {
-        try {
-          const google = createGoogleGenerativeAI({ apiKey });
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({
-                type: 'status',
-                stage: 'streaming',
-                message: 'جاري البث الحي لمخرجات النموذج عبر Vercel AI SDK (streamText)...',
-              })}\n\n`
-            )
-          );
+      // Primary engine: Vercel AI SDK's streamText with automatic key failover
+      if (!params.isBase64 && keyCandidates.length > 0) {
+        for (let kIdx = 0; kIdx < keyCandidates.length; kIdx++) {
+          const candidate = keyCandidates[kIdx];
+          let localAccumulated = '';
+          try {
+            const google = createGoogleGenerativeAI({ apiKey: candidate.apiKey });
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: 'status',
+                  stage: 'streaming',
+                  message: 'جاري البث الحي لمخرجات النموذج عبر Vercel AI SDK (streamText)...',
+                })}\n\n`
+              )
+            );
 
-          const result = streamText({
-            model: google('gemini-2.0-flash'),
-            system: params.systemPrompt,
-            prompt: params.prompt,
-          });
+            const result = streamText({
+              model: google('gemini-2.5-flash'),
+              system: params.systemPrompt,
+              prompt: params.prompt,
+            });
 
-          for await (const textPart of result.textStream) {
-            if (textPart) {
-              accumulatedText += textPart;
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ type: 'chunk', text: textPart })}\n\n`)
-              );
+            for await (const textPart of result.textStream) {
+              if (textPart) {
+                localAccumulated += textPart;
+                accumulatedText += textPart;
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ type: 'chunk', text: textPart })}\n\n`)
+                );
+              }
             }
-          }
 
-          streamSucceeded = true;
-        } catch (sdkErr: any) {
-          console.warn('[Vercel AI SDK streamText Error, falling back to native stream]:', sdkErr?.message);
+            aiKeyStats.currentlyServingWith = candidate.role;
+            streamSucceeded = true;
+            break;
+          } catch (sdkErr: any) {
+            const safeMsg = sanitizeAiErrorMessage(sdkErr?.message || String(sdkErr || ''));
+            console.warn(
+              `[Vercel AI SDK streamText (${candidate.role}) Error]:`,
+              safeMsg.slice(0, 150)
+            );
+            if (candidate.role === 'primary') {
+              aiKeyStats.lastPrimaryError = { message: safeMsg.slice(0, 220), at: new Date().toISOString() };
+            } else {
+              aiKeyStats.lastBackupError = { message: safeMsg.slice(0, 220), at: new Date().toISOString() };
+            }
+            if (kIdx + 1 < keyCandidates.length && !localAccumulated) {
+              aiKeyStats.failoverCount += 1;
+              aiKeyStats.lastFailoverAt = new Date().toISOString();
+              aiKeyStats.currentlyServingWith = keyCandidates[kIdx + 1].role;
+              continue;
+            }
+            if (localAccumulated) break;
+          }
         }
       }
 
-      // Secondary / Multimodal Cascade via @google/genai generateContentStream
+      // Secondary / Multimodal Cascade via @google/genai generateContentStream with key failover
       if (!streamSucceeded) {
         try {
-          const ai = getGeminiClient();
-          const cascadeModels = ['gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash'];
+          await executeWithGeminiKeyFailover(
+            async (ai) => {
+              const cascadeModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+              let lastModelErr: any = null;
 
-          for (const modelName of cascadeModels) {
-            try {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    type: 'status',
-                    stage: 'streaming',
-                    message: `جاري توليد وبث النتائج تدريجياً عبر (${modelName})...`,
-                  })}\n\n`
-                )
-              );
-
-              const streamResult = await ai.models.generateContentStream({
-                model: modelName,
-                contents: params.contentsPayload,
-                config: { responseMimeType: 'application/json' },
-              });
-
-              for await (const chunk of streamResult) {
-                const text = chunk.text || '';
-                if (text) {
-                  accumulatedText += text;
+              for (const modelName of cascadeModels) {
+                let modelText = '';
+                try {
                   controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ type: 'chunk', text })}\n\n`)
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: 'status',
+                        stage: 'streaming',
+                        message: `جاري توليد وبث النتائج تدريجياً عبر (${modelName})...`,
+                      })}\n\n`
+                    )
                   );
+
+                  const streamResult = await ai.models.generateContentStream({
+                    model: modelName,
+                    contents: params.contentsPayload,
+                    config: { responseMimeType: 'application/json' },
+                  });
+
+                  for await (const chunk of streamResult) {
+                    const text = chunk.text || '';
+                    if (text) {
+                      modelText += text;
+                      accumulatedText += text;
+                      controller.enqueue(
+                        encoder.encode(`data: ${JSON.stringify({ type: 'chunk', text })}\n\n`)
+                      );
+                    }
+                  }
+
+                  streamSucceeded = true;
+                  return;
+                } catch (innerErr: any) {
+                  lastModelErr = innerErr;
+                  console.warn(`[Stream Model Cascade] ${modelName} error:`, sanitizeAiErrorMessage(innerErr?.message));
+                  if (!modelText && isKeyOrQuotaFailure(innerErr) && getOrderedApiKeyCandidates().length > 1) {
+                    throw innerErr;
+                  }
                 }
               }
 
-              streamSucceeded = true;
-              break;
-            } catch (innerErr: any) {
-              console.warn(`[Stream Model Cascade] ${modelName} error:`, innerErr?.message);
-            }
-          }
+              if (!streamSucceeded) {
+                throw lastModelErr || new Error('فشلت جميع نماذج البث المتاحة.');
+              }
+            },
+            { operationName: `Stream ${params.streamType}` }
+          );
         } catch (genaiErr: any) {
-          console.error('[Fallback Stream Error]:', genaiErr);
+          console.error('[Fallback Stream Error]:', sanitizeAiErrorMessage(genaiErr?.message || String(genaiErr)));
         }
       }
 
@@ -2196,7 +2453,6 @@ geminiRouter.post('/tts', async (req: Request, res: Response) => {
       return res.json({ success: true, cached: true, ...cached });
     }
 
-    const ai = getGeminiClient();
     const chunks = splitArabicTextForTTS(cleaned, 750);
     const voiceStyle =
       lang === 'en'
@@ -2206,63 +2462,73 @@ geminiRouter.post('/tts', async (req: Request, res: Response) => {
     const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
     const maleVoices = ['Charon', 'Fenrir'];
 
-    const wavBuffers: Buffer[] = [];
-    let usedModel = ttsModels[0];
-    let usedVoice = maleVoices[0];
+    const { wavBuffers, usedModel, usedVoice } = await executeWithGeminiKeyFailover(
+      async (ai) => {
+        const localBuffers: Buffer[] = [];
+        let localModel = ttsModels[0];
+        let localVoice = maleVoices[0];
 
-    for (const chunkText of chunks) {
-      let chunkBuf: Buffer | null = null;
-      let lastErr: any = null;
+        for (const chunkText of chunks) {
+          let chunkBuf: Buffer | null = null;
+          let lastErr: any = null;
 
-      for (const modelName of ttsModels) {
-        for (const voiceName of maleVoices) {
-          try {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
+          for (const modelName of ttsModels) {
+            for (const voiceName of maleVoices) {
+              try {
+                const response = await ai.models.generateContent({
+                  model: modelName,
+                  contents: [
                     {
-                      text: chunkText,
-                      speechMetadata: {
-                        style: voiceStyle,
-                      },
+                      role: 'user',
+                      parts: [
+                        {
+                          text: chunkText,
+                          speechMetadata: {
+                            style: voiceStyle,
+                          },
+                        },
+                      ],
                     },
                   ],
-                },
-              ],
-              config: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  languageCode: lang === 'en' ? 'en' : 'ar',
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName },
+                  config: {
+                    responseModalities: ['AUDIO'],
+                    speechConfig: {
+                      languageCode: lang === 'en' ? 'en' : 'ar',
+                      voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName },
+                      },
+                    },
                   },
-                },
-              },
-            });
+                });
 
-            const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-            if (base64Audio) {
-              chunkBuf = Buffer.from(base64Audio, 'base64');
-              usedModel = modelName;
-              usedVoice = voiceName;
-              break;
+                const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+                if (base64Audio) {
+                  chunkBuf = Buffer.from(base64Audio, 'base64');
+                  localModel = modelName;
+                  localVoice = voiceName;
+                  break;
+                }
+              } catch (err: any) {
+                lastErr = err;
+                console.warn(
+                  `[Neural TTS] ${modelName}/${voiceName} fallback:`,
+                  sanitizeAiErrorMessage(err?.message || '').slice(0, 120)
+                );
+              }
             }
-          } catch (err: any) {
-            lastErr = err;
-            console.warn(`[Neural TTS] ${modelName}/${voiceName} fallback:`, err?.message?.slice(0, 120));
+            if (chunkBuf) break;
           }
-        }
-        if (chunkBuf) break;
-      }
 
-      if (!chunkBuf) {
-        throw lastErr || new Error('تعذر توليد الصوت الذكوري من خادم الذكاء الصوتي.');
-      }
-      wavBuffers.push(chunkBuf);
-    }
+          if (!chunkBuf) {
+            throw lastErr || new Error('تعذر توليد الصوت الذكوري من خادم الذكاء الصوتي.');
+          }
+          localBuffers.push(chunkBuf);
+        }
+
+        return { wavBuffers: localBuffers, usedModel: localModel, usedVoice: localVoice };
+      },
+      { tts: true, operationName: 'Neural TTS' }
+    );
 
     const finalWav = mergeWavBuffers(wavBuffers);
     const payload = {
@@ -2362,6 +2628,7 @@ function normalizeAllowedMimeType(rawMime?: string, fileName?: string): string |
 
 geminiRouter.post('/analyze-student-file', async (req: Request, res: Response) => {
   let geminiUploadedFileName: string | null = null;
+  let fileApiClient: GoogleGenAI | null = null;
   try {
     const {
       fileUrl,
@@ -2458,43 +2725,8 @@ geminiRouter.post('/analyze-student-file', async (req: Request, res: Response) =
       });
     }
 
-    const ai = getGeminiClient();
-    const parts: any[] = [];
     let usedFileApi = false;
-
-    if (fileBuffer && fileBuffer.byteLength > 0) {
-      if (fileBuffer.byteLength <= INLINE_DATA_THRESHOLD_BYTES) {
-        parts.push({
-          inlineData: {
-            mimeType: effectiveMime,
-            data: fileBuffer.toString('base64'),
-          },
-        });
-      } else {
-        // Larger PDFs (> 10 MB up to 25 MB): upload via Gemini File API
-        const blob = new Blob([new Uint8Array(fileBuffer)], { type: effectiveMime });
-        const uploaded = await ai.files.upload({
-          file: blob,
-          config: {
-            mimeType: effectiveMime,
-            displayName: cleanFileName,
-          },
-        });
-        if (!uploaded.uri) {
-          throw new Error('تعذر رفع الملف إلى Gemini File API.');
-        }
-        geminiUploadedFileName = uploaded.name || null;
-        usedFileApi = true;
-        parts.push({
-          fileData: {
-            fileUri: uploaded.uri,
-            mimeType: uploaded.mimeType || effectiveMime,
-          },
-        });
-      }
-    }
-
-    const userPromptLines = [
+    const textPromptLines = [
       `اسم الملف المرفوع: ${cleanFileName}`,
       studentNote ? `ملاحظة الطالب: ${String(studentNote).slice(0, 500)}` : '',
       safeExtractedText
@@ -2509,20 +2741,55 @@ geminiRouter.post('/analyze-student-file', async (req: Request, res: Response) =
       .filter(Boolean)
       .join('\n');
 
-    parts.push({ text: userPromptLines });
-
     let analysisText = '';
-    if (usedFileApi) {
-      // Direct call with File API reference (fallback cascade handled if needed)
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          systemInstruction: STUDENT_FILE_SYSTEM_PROMPT,
+    if (fileBuffer && fileBuffer.byteLength > INLINE_DATA_THRESHOLD_BYTES) {
+      usedFileApi = true;
+      analysisText = await executeWithGeminiKeyFailover(
+        async (ai) => {
+          const blob = new Blob([new Uint8Array(fileBuffer!)], { type: effectiveMime });
+          const uploaded = await ai.files.upload({
+            file: blob,
+            config: {
+              mimeType: effectiveMime,
+              displayName: cleanFileName,
+            },
+          });
+          if (!uploaded.uri) {
+            throw new Error('تعذر رفع الملف إلى Gemini File API.');
+          }
+          geminiUploadedFileName = uploaded.name || null;
+          fileApiClient = ai;
+          const parts = [
+            {
+              fileData: {
+                fileUri: uploaded.uri,
+                mimeType: uploaded.mimeType || effectiveMime,
+              },
+            },
+            { text: textPromptLines },
+          ];
+          const response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts },
+            config: {
+              systemInstruction: STUDENT_FILE_SYSTEM_PROMPT,
+            },
+          });
+          return response.text || '';
         },
-      });
-      analysisText = response.text || '';
+        { operationName: 'Analyze Student Large File' }
+      );
     } else {
+      const parts: any[] = [];
+      if (fileBuffer && fileBuffer.byteLength > 0) {
+        parts.push({
+          inlineData: {
+            mimeType: effectiveMime,
+            data: fileBuffer.toString('base64'),
+          },
+        });
+      }
+      parts.push({ text: textPromptLines });
       analysisText = await generateGeminiContentWithRetry({
         contents: { parts },
         config: {
@@ -2545,16 +2812,16 @@ geminiRouter.post('/analyze-student-file', async (req: Request, res: Response) =
       method: usedFileApi ? 'file_api' : 'inline_data',
     });
   } catch (error: any) {
-    console.error('[Analyze Student File Error]:', error?.message || error);
+    console.error('[Analyze Student File Error]:', sanitizeAiErrorMessage(error?.message || String(error)));
     return res.status(500).json({
       success: false,
-      error: error?.message || 'حدث خطأ أثناء تحليل الملف عبر Gemini. يرجى المحاولة مجدداً.',
+      error: sanitizeAiErrorMessage(error?.message || 'حدث خطأ أثناء تحليل الملف عبر Gemini. يرجى المحاولة مجدداً.'),
     });
   } finally {
     if (geminiUploadedFileName) {
       try {
-        const ai = getGeminiClient();
-        await ai.files.delete({ name: geminiUploadedFileName });
+        const cleanupClient = fileApiClient || getGeminiClient();
+        await cleanupClient.files.delete({ name: geminiUploadedFileName });
       } catch {
         // Ignore cleanup failure for temporary Gemini file
       }
@@ -3240,6 +3507,208 @@ ownerRouter.get('/logs', requireOwnerAuth, (_req: Request, res: Response) => {
   return res.json({ success: true, logs: securityAuditLogs });
 });
 
+// ==========================================
+// OWNER AI KEY & FAILOVER MANAGEMENT ROUTES
+// ==========================================
+
+ownerRouter.get('/ai-keys/status', requireOwnerAuth, (_req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    status: getAiKeysPublicStatus(),
+  });
+});
+
+ownerRouter.post('/ai-keys/backup', requireOwnerAuth, async (req: Request, res: Response) => {
+  try {
+    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const skipVerify = req.body?.skipVerify === true;
+
+    if (!rawKey || rawKey.length < 20 || rawKey.length > 256 || /\s/.test(rawKey)) {
+      return res.status(400).json({
+        success: false,
+        error: 'صيغة مفتاح الذكاء الاصطناعي غير صالحة. تأكد من لصق المفتاح كاملاً بدون مسافات.',
+      });
+    }
+
+    if (!skipVerify) {
+      try {
+        const testClient = getClientForKey(rawKey, false);
+        await testClient.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: 'ping',
+        });
+        aiKeyStats.backupVerifiedAt = new Date().toISOString();
+      } catch (verifyErr: any) {
+        const errMsg = sanitizeAiErrorMessage(verifyErr?.message || String(verifyErr || ''));
+        return res.status(400).json({
+          success: false,
+          error: `تعذر التحقق من صلاحية المفتاح الإضافي أمام Google Gemini: ${errMsg.slice(0, 180)}`,
+        });
+      }
+    }
+
+    runtimeBackupApiKey = rawKey;
+    aiKeyStats.backupAddedAt = new Date().toISOString();
+    aiKeyStats.lastBackupError = null;
+    if (!getPrimaryApiKey()) {
+      aiKeyStats.currentlyServingWith = 'backup';
+    }
+
+    addAuditLog({
+      event: 'تحديث مفتاح الذكاء الاصطناعي الإضافي',
+      category: 'ai_quota',
+      ip: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1'),
+      details: `قام مالك المنصة بتفعيل مفتاح احتياطي (${maskApiKeyPreview(rawKey)}) لمتابعة عمل خدمات الذكاء الاصطناعي.`,
+      severity: 'info',
+    });
+
+    return res.json({
+      success: true,
+      message: 'تم حفظ وتفعيل مفتاح الذكاء الاصطناعي الإضافي بنجاح! سيعمل تلقائياً عند أي خطأ في المفتاح الأساسي.',
+      status: getAiKeysPublicStatus(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: sanitizeAiErrorMessage(err?.message || 'حدث خطأ أثناء حفظ المفتاح الإضافي.'),
+    });
+  }
+});
+
+ownerRouter.post('/ai-keys/mode', requireOwnerAuth, (req: Request, res: Response) => {
+  const mode = req.body?.mode;
+  if (mode !== 'auto_failover' && mode !== 'force_backup') {
+    return res.status(400).json({
+      success: false,
+      error: 'وضع التشغيل غير صالح.',
+    });
+  }
+
+  if (mode === 'force_backup' && !getBackupApiKeyInfo().apiKey) {
+    return res.status(400).json({
+      success: false,
+      error: 'يرجى إضافة مفتاح ذكاء اصطناعي إضافي أولاً قبل تفعيل وضع التشغيل المباشر به.',
+    });
+  }
+
+  aiKeyMode = mode;
+  if (mode === 'force_backup') {
+    aiKeyStats.currentlyServingWith = 'backup';
+  } else if (getPrimaryApiKey()) {
+    aiKeyStats.currentlyServingWith = 'primary';
+  }
+
+  addAuditLog({
+    event: 'تغيير وضع تشغيل مفاتيح AI',
+    category: 'ai_quota',
+    ip: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1'),
+    details:
+      mode === 'force_backup'
+        ? 'تم التحويل لتشغيل كافة خدمات الموقع مباشرة عبر المفتاح الإضافي.'
+        : 'تم تفعيل وضع التبديل التلقائي (الأساسي أولاً ثم الإضافي عند أي خطأ).',
+    severity: 'info',
+  });
+
+  return res.json({
+    success: true,
+    message:
+      mode === 'force_backup'
+        ? 'تم التحويل للعمل بالمفتاح الإضافي فوراً في جميع خدمات المنصة.'
+        : 'تم تفعيل التبديل التلقائي: يعمل الأساسي أولاً، وينتقل للإضافي فور حدوث أي خطأ.',
+    status: getAiKeysPublicStatus(),
+  });
+});
+
+ownerRouter.post('/ai-keys/test', requireOwnerAuth, async (_req: Request, res: Response) => {
+  const primary = getPrimaryApiKey();
+  const backupInfo = getBackupApiKeyInfo();
+
+  const testOne = async (apiKey: string | null) => {
+    if (!apiKey) {
+      return { configured: false, ok: false, latencyMs: 0, message: 'غير مضاف' };
+    }
+    const started = Date.now();
+    try {
+      const client = getClientForKey(apiKey, false);
+      await client.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: 'Reply with OK',
+      });
+      return {
+        configured: true,
+        ok: true,
+        latencyMs: Date.now() - started,
+        message: 'يعمل بنجاح دون أخطاء',
+      };
+    } catch (err: any) {
+      return {
+        configured: true,
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: sanitizeAiErrorMessage(err?.message || 'فشل الاتصال'),
+      };
+    }
+  };
+
+  const [primaryResult, backupResult] = await Promise.all([
+    testOne(primary),
+    testOne(backupInfo.apiKey),
+  ]);
+
+  if (backupResult.ok) {
+    aiKeyStats.backupVerifiedAt = new Date().toISOString();
+    aiKeyStats.lastBackupError = null;
+  } else if (backupResult.configured) {
+    aiKeyStats.lastBackupError = { message: backupResult.message.slice(0, 220), at: new Date().toISOString() };
+  }
+
+  if (primaryResult.ok) {
+    aiKeyStats.lastPrimaryError = null;
+  } else if (primaryResult.configured) {
+    aiKeyStats.lastPrimaryError = { message: primaryResult.message.slice(0, 220), at: new Date().toISOString() };
+  }
+
+  return res.json({
+    success: true,
+    results: {
+      primary: primaryResult,
+      backup: backupResult,
+    },
+    status: getAiKeysPublicStatus(),
+  });
+});
+
+ownerRouter.delete('/ai-keys/backup', requireOwnerAuth, (req: Request, res: Response) => {
+  runtimeBackupApiKey = null;
+  aiKeyStats.backupAddedAt = null;
+  aiKeyStats.backupVerifiedAt = null;
+  aiKeyStats.lastBackupError = null;
+
+  const remainingBackup = getBackupApiKeyInfo().apiKey;
+  if (!remainingBackup && aiKeyMode === 'force_backup') {
+    aiKeyMode = 'auto_failover';
+  }
+  aiKeyStats.currentlyServingWith = getPrimaryApiKey()
+    ? 'primary'
+    : remainingBackup
+      ? 'backup'
+      : 'none';
+
+  addAuditLog({
+    event: 'إزالة المفتاح الإضافي للذكاء الاصطناعي',
+    category: 'ai_quota',
+    ip: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1'),
+    details: 'قام مالك المنصة بحذف المفتاح الإضافي المُدخل من لوحة التحكم.',
+    severity: 'warning',
+  });
+
+  return res.json({
+    success: true,
+    message: 'تمت إزالة المفتاح الإضافي المُدخل من لوحة التحكم.',
+    status: getAiKeysPublicStatus(),
+  });
+});
+
 const PROMO_VOICE_ALLOWLIST = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
 
 const PROMO_STYLE_DIRECTIONS: Record<string, string> = {
@@ -3276,31 +3745,34 @@ ownerRouter.post('/promo-voiceover', requireOwnerAuth, async (req: Request, res:
     const requestedDialect = typeof req.body?.dialectRegion === 'string' ? req.body.dialectRegion.trim() : 'general_yemeni';
     const dialectDesc = PROMO_DIALECT_LABELS[requestedDialect] || PROMO_DIALECT_LABELS.general_yemeni;
 
-    const ttsAi = getTtsGeminiClient();
-    const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    const response = await executeWithGeminiKeyFailover(
+      (ttsAi) =>
+        ttsAi.models.generateContent({
+          model: 'gemini-3.8-flash-tts',
+          contents: [
             {
-              text: rawScript,
-              speechMetadata: {
-                style: `${styleDesc} Speak strictly in ${dialectDesc}. Deliver as a crisp sponsored social media commercial.`,
-              },
+              role: 'user',
+              parts: [
+                {
+                  text: rawScript,
+                  speechMetadata: {
+                    style: `${styleDesc} Speak strictly in ${dialectDesc}. Deliver as a crisp sponsored social media commercial.`,
+                  },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+      { tts: true, operationName: 'Promo Voiceover TTS' }
+    );
 
     const part = response.candidates?.[0]?.content?.parts?.find((p) => Boolean(p?.inlineData?.data));
     const audioBase64 = part?.inlineData?.data;
@@ -3321,10 +3793,10 @@ ownerRouter.post('/promo-voiceover', requireOwnerAuth, async (req: Request, res:
       voiceName,
     });
   } catch (err: any) {
-    console.error('[Owner Promo Voiceover Error]:', err);
+    console.error('[Owner Promo Voiceover Error]:', sanitizeAiErrorMessage(err?.message || String(err)));
     return res.status(500).json({
       success: false,
-      error: err?.message || 'تعذر توليد التعليق الصوتي اليمني عبر الخادم.',
+      error: sanitizeAiErrorMessage(err?.message || 'تعذر توليد التعليق الصوتي اليمني عبر الخادم.'),
     });
   }
 });
@@ -3352,15 +3824,16 @@ ownerRouter.post('/promo-script', requireOwnerAuth, async (req: Request, res: Re
           ? 'باللهجة اليمنية التعزية/العدنية القريبة من الشباب'
           : 'باللهجة اليمنية البيضاء الواضحة والمألوفة لجميع الطلاب في اليمن';
 
-    const ai = getGeminiClient();
-    const result = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    const result = await executeWithGeminiKeyFailover(
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
             {
-              text: `أنت كاتب إعلانات محترف متخصص في الحملات الممولة في اليمن والتعليم الهندسي.
+              role: 'user',
+              parts: [
+                {
+                  text: `أنت كاتب إعلانات محترف متخصص في الحملات الممولة في اليمن والتعليم الهندسي.
 اكتب سكريبت تعليق صوتي إعلاني (${targetWords}) لمنصة "دكتور الميكاترونكس الذكي" (${campaignGoal})، ${dialectNote}.
 
 معلومات حقيقية يجب الالتزام بها حرفياً وعدم تغييرها:
@@ -3381,14 +3854,16 @@ ownerRouter.post('/promo-script', requireOwnerAuth, async (req: Request, res: Re
   ]
 }
 أنشئ 6 إلى 7 مشاهد مترابطة تشكل قصة إعلانية قوية تبدأ بـ Hook وتنتهي بـ CTA واضح.`,
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-      },
-    });
+          config: {
+            responseMimeType: 'application/json',
+          },
+        }),
+      { operationName: 'Promo Script Generator' }
+    );
 
     const rawText = (result.text || '').trim();
     const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
@@ -3410,10 +3885,10 @@ ownerRouter.post('/promo-script', requireOwnerAuth, async (req: Request, res: Re
       scenes: sanitizedScenes,
     });
   } catch (err: any) {
-    console.error('[Owner Promo Script Error]:', err);
+    console.error('[Owner Promo Script Error]:', sanitizeAiErrorMessage(err?.message || String(err)));
     return res.status(500).json({
       success: false,
-      error: err?.message || 'تعذر توليد السكريبت الإعلاني باللهجة اليمنية.',
+      error: sanitizeAiErrorMessage(err?.message || 'تعذر توليد السكريبت الإعلاني باللهجة اليمنية.'),
     });
   }
 });

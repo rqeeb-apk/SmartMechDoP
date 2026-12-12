@@ -25,6 +25,7 @@ import { fetchAnnouncements, saveAnnouncement, deleteAnnouncement, Announcement 
 import { fetchFeedbacks, updateFeedbackStatus, PlatformFeedback } from '../../services/feedbackService';
 import { ServicesPromoStudioTab } from './ServicesPromoStudioTab';
 import { PromoVideoStudioTab } from './PromoVideoStudioTab';
+import { AiKeysFailoverPanel } from './AiKeysFailoverPanel';
 
 interface OwnerDashboardPageProps {
   ownerToken?: string | null;
@@ -1271,27 +1272,8 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({ ownerTok
         </div>
       )}
 
-      {/* SECTION 8: AI QUOTA & ERROR 429 MANAGER */}
-      {activeTab === 'ai_quota' && (
-        <div className="champagne-card dark:border-amber-500/30 p-6 rounded-2xl space-y-4">
-          <h3 className="text-base font-bold text-[#0F172A] dark:text-white flex items-center gap-2">
-            <Zap className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            <span>إدارة استهلاك محرك الذكاء الاصطناعي وحلول خطأ 429</span>
-          </h3>
-
-          <div className="p-4 rounded-xl champagne-subcard space-y-3 font-mono text-xs">
-            <div className="flex items-center justify-between text-[#0EA5E9] dark:text-cyan-400 border-b border-[rgba(212,175,55,0.25)] dark:border-slate-800 pb-2 font-bold">
-              <span>اسم النموذج المستعمل: gemini-3.8-flash</span>
-              <span className="text-emerald-600 dark:text-emerald-400">الحالة: نشط ومحمي عبر الخادم</span>
-            </div>
-            <div className="space-y-1.5 text-[#334155] dark:text-slate-300">
-              <div>• نظام التراجع الأسّي (Exponential Backoff + Jitter): مفعّل تلقائياً عند تلقي 429</div>
-              <div>• قفل الطلبات المتزامنة (Request Lock Middleware): يمنع تكرار النقرات على زر الشرح</div>
-              <div>• اقتطاع النصوص الطويلة (Token Budget Limit): بحد أقصى 1500 توكن لكل طلب لشرح المحاضرة</div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* SECTION 8: AI QUOTA, BACKUP KEY & FAILOVER MANAGER */}
+      {activeTab === 'ai_quota' && <AiKeysFailoverPanel ownerToken={ownerToken} />}
 
       {/* SECTION 9: AVATAR & WHITEBOARD */}
       {activeTab === 'avatar' && (
